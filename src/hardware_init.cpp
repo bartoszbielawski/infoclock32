@@ -6,6 +6,8 @@
 #include <atomic>
 #include <wifi_cache.h>
 #include <wifi_policy.hpp>
+#include <wifi_events.hpp>
+#include <freertos/queue.h>
 #include <ESPmDNS.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -53,6 +55,125 @@ static void apply_tx_power()
     quarters = max(8, min(84, quarters));
     WiFi.setTxPower((wifi_power_t)quarters);
     logPrintf("WIFI", "TX power capped at %.2f dBm", quarters / 4.0f);
+}
+
+// ── Access point choice (issue #11) ───────────────────────────────────────────
+// The core defaults to WIFI_FAST_SCAN: join the FIRST access point found with
+// the SSID. On a mesh (one SSID, several APs) that can be a distant extender
+// while the main router is next to the clock. Scan every channel and take the
+// strongest instead. The scan method is copied into the driver config by each
+// WiFi.begin(ssid, pass); WiFi.begin() without arguments (WiFiManager, the
+// core's auto-reconnect) and WiFi.reconnect() reuse the driver's current
+// config, so patch that too. Call after WiFi.mode().
+static void prefer_strongest_ap()
+{
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+
+    wifi_config_t conf;
+    if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK)
+        return;
+    if (conf.sta.scan_method == WIFI_ALL_CHANNEL_SCAN &&
+        conf.sta.sort_method == WIFI_CONNECT_AP_BY_SIGNAL)
+        return;
+    conf.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    conf.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    // Storage mode left as it is: this writes back the driver's own pair, so
+    // even with flash storage the NVS cache keeps the same credentials (#3).
+    esp_wifi_set_config(WIFI_IF_STA, &conf);
+}
+
+// ── Connect / disconnect log (issue #11) ──────────────────────────────────────
+// The driver's events arrive on the core's event task (small stack, and
+// logPrintf also sends syslog over the network that just went away), so the
+// handler only queues plain data; the housekeeping tick logs it.
+static QueueHandle_t       s_evtQueue = nullptr;
+static std::atomic<unsigned> s_evtDropped{0};
+static wifi_events::Deduper s_evtDedup;
+static uint32_t            s_evtSummaryMs = 0;
+
+static void on_wifi_event(arduino_event_id_t id, arduino_event_info_t info)
+{
+    wifi_events::Event e{};
+    if (id == ARDUINO_EVENT_WIFI_STA_CONNECTED)
+    {
+        e.kind    = wifi_events::Kind::Connected;
+        e.channel = info.wifi_sta_connected.channel;
+        memcpy(e.bssid, info.wifi_sta_connected.bssid, 6);
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+            e.rssi = ap.rssi;
+    }
+    else if (id == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+    {
+        e.kind   = wifi_events::Kind::Disconnected;
+        e.reason = info.wifi_sta_disconnected.reason;
+        e.rssi   = info.wifi_sta_disconnected.rssi;
+        memcpy(e.bssid, info.wifi_sta_disconnected.bssid, 6);
+    }
+    else
+    {
+        return;
+    }
+    if (!s_evtQueue || xQueueSend(s_evtQueue, &e, 0) != pdTRUE)
+        s_evtDropped++;
+}
+
+static void wifi_events_start()
+{
+    if (s_evtQueue)
+        return;
+    s_evtQueue = xQueueCreate(16, sizeof(wifi_events::Event));
+    WiFi.onEvent(on_wifi_event, ARDUINO_EVENT_WIFI_STA_CONNECTED);
+    WiFi.onEvent(on_wifi_event, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+}
+
+static void log_repeats(unsigned n)
+{
+    if (n)
+        logPrintf("WIFI", "  (previous failure repeated %u more time%s)", n, n == 1 ? "" : "s");
+}
+
+// Logs what the event handler queued. Runs on the housekeeping tick.
+static void wifi_events_drain()
+{
+    if (!s_evtQueue)
+        return;
+    wifi_events::Event e;
+    char bssid[18];
+    while (xQueueReceive(s_evtQueue, &e, 0) == pdTRUE)
+    {
+        const wifi_events::Decision d = s_evtDedup.accept(e);
+        if (d.action == wifi_events::Action::Suppress)
+            continue;
+        log_repeats(d.repeatsBefore);
+        wifi_events::formatBssid(e.bssid, bssid, sizeof(bssid));
+        const char* why = WiFi.disconnectReasonName((wifi_err_reason_t)e.reason);
+        switch (d.action)
+        {
+        case wifi_events::Action::LogConnected:
+            logPrintf("WIFI", "joined AP %s, channel %u, RSSI %d dBm",
+                      bssid, (unsigned)e.channel, (int)e.rssi);
+            break;
+        case wifi_events::Action::LogLinkLost:
+            logPrintf("WIFI", "disconnected from AP %s: reason %u (%s), RSSI %d dBm",
+                      bssid, (unsigned)e.reason, why, (int)e.rssi);
+            break;
+        default:
+            logPrintf("WIFI", "connect attempt failed (AP %s): reason %u (%s)",
+                      bssid, (unsigned)e.reason, why);
+            break;
+        }
+        s_evtSummaryMs = millis();
+    }
+    // A long outage: say every 10 min that it is still failing the same way.
+    if (millis() - s_evtSummaryMs >= 600000)
+    {
+        log_repeats(s_evtDedup.takeRepeats());
+        s_evtSummaryMs = millis();
+    }
+    if (unsigned lost = s_evtDropped.exchange(0))
+        logPrintf("WIFI", "%u Wi-Fi event(s) not logged (queue full)", lost);
 }
 
 // Keeps the "join <hostname>-setup, open 192.168.4.1" instructions on the
@@ -169,6 +290,8 @@ static void wifi_monitor_start()
 
 void wifi_monitor_tick()
 {
+    wifi_events_drain();   // also while the boot portal blocks hardware_init()
+
     if (!s_monStarted)
         return;   // hardware_init() still running (setup portal)
 
@@ -276,8 +399,10 @@ void hardware_init()
     wm.setAPCallback([](WiFiManager*) { enter_ap_mode(); });
 
     bool connected = false;
+    wifi_events_start();
     WiFi.mode(WIFI_STA);
     apply_tx_power();
+    prefer_strongest_ap();
 
     // Nothing to connect to (fresh flash or /forget_wifi): the portal is the
     // only way forward, so keep it open until someone provisions the device

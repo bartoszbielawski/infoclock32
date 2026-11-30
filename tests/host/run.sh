@@ -26,6 +26,7 @@ c++ $CXXFLAGS ca_bundle_check.cpp      -o ca_bundle_check
 c++ $CXXFLAGS ota_image_check.cpp      -o ota_image_check
 c++ $CXXFLAGS veml_range_check.cpp     -o veml_range_check
 c++ $CXXFLAGS wifi_policy_check.cpp    -o wifi_policy_check
+c++ $CXXFLAGS wifi_events_check.cpp    -o wifi_events_check
 c++ $CXXFLAGS log_policy_check.cpp     -o log_policy_check
 c++ $CXXFLAGS mqtt_config_check.cpp    -o mqtt_config_check
 c++ $CXXFLAGS menu_filter_check.cpp    -o menu_filter_check
@@ -81,6 +82,7 @@ echo "config secrets guard passed"
 ./ota_image_check
 ./veml_range_check
 ./wifi_policy_check
+./wifi_events_check
 ./log_policy_check
 ./mqtt_config_check
 ./menu_filter_check
