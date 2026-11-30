@@ -99,6 +99,9 @@ weather_geneva_name=Geneva
 # Minutes between fetches of every location (10-1440)
 #weather_interval_min=30
 #
+# 1 adds the current wind to every location: "... wind: 9.0m/s NNE"
+#weather_wind=0
+#
 # auto (default: OpenWeatherMap when a location has a city ID and the key is
 # set, otherwise Open-Meteo), owm, or open-meteo. A location can override it:
 #weather_paris_provider=open-meteo

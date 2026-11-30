@@ -21,6 +21,7 @@
 #include <LMDS.hpp>
 #include <task_registry.hpp>
 #include <display_strings.hpp>
+#include <weather_wind.hpp>
 #include <weather_wmo.hpp>
 #include <weather_locations.hpp>
 #include <cmath>
@@ -56,7 +57,9 @@ static std::map<std::string, std::string> parseJsonStreamWithPredicate(Stream &b
 static const std::set<std::string> weatherKeys = {
     "/root/main/temp",
     "/root/weather/0/id",
-    "/root/weather/0/icon"
+    "/root/weather/0/icon",
+    "/root/wind/speed",   // m/s with units=metric
+    "/root/wind/deg",     // direction the wind blows from
 };
 
 // OWM forecast returns 3-hour slots; index 2 = ~6 hours ahead from the current slot.
@@ -73,14 +76,17 @@ static const std::set<std::string> forecastKeys = {
 
 static const char OPEN_METEO_URL[] PROGMEM =
     "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-    "&current=temperature_2m,weather_code,is_day"
-    "&hourly=temperature_2m,weather_code&forecast_hours=7&timezone=auto";
+    "&current=temperature_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m"
+    "&hourly=temperature_2m,weather_code&forecast_hours=7&timezone=auto"
+    "&wind_speed_unit=ms";
 
 // hourly[0] is the current hour, so [6] is ~6 h ahead (like OWM's slot 2).
 static const std::set<std::string> openMeteoKeys = {
     "/root/current/temperature_2m",
     "/root/current/weather_code",
     "/root/current/is_day",
+    "/root/current/wind_speed_10m",
+    "/root/current/wind_direction_10m",
     "/root/hourly/temperature_2m/6",
     "/root/hourly/weather_code/6",
 };
@@ -116,8 +122,11 @@ bool weather_configured()
 // unprefixed weather_temp / weather_desc / weather_id (legacy single location,
 // or the first named one).
 // DEPRECATED: the unprefixed mirror is removed in 0.9.0 (see deprecated_keys.hpp).
+// Wind (current, m/s): weather_<id>_wind and weather_<id>_wind_dir (16-point
+// compass), named locations only - the unprefixed mirror is on its way out.
 static void publishWeather(const WeatherLocation& loc, bool mirror, int conditionId,
-                           const std::string& description, float nowTemp)
+                           const std::string& description, float nowTemp,
+                           float windMs, float windDeg)
 {
     auto& rs = RuntimeStore::getInstance();
     char t[16];
@@ -127,6 +136,13 @@ static void publishWeather(const WeatherLocation& loc, bool mirror, int conditio
         rs.set(weather_key(loc.id, "id"), id);
         rs.set(weather_key(loc.id, "desc"), description);
         rs.set(weather_key(loc.id, "temp"), t);
+        if (!std::isnan(windMs)) {
+            char w[16];
+            snprintf(w, sizeof(w), "%.1f", windMs);
+            rs.set(weather_key(loc.id, "wind"), w);
+            rs.set(weather_key(loc.id, "wind_dir"),
+                   std::isnan(windDeg) ? std::string() : std::string(compass16(windDeg)));
+        }
     }
     if (mirror) {
         rs.set("weather_id", id);
@@ -135,11 +151,20 @@ static void publishWeather(const WeatherLocation& loc, bool mirror, int conditio
     }
 }
 
+// " wind: 9.0m/s NNE" when weather_wind=1 (issue #12), else "".
+static std::string windText(float windMs, float windDeg)
+{
+    auto& ds = DataStore::getInstance();
+    if (ds.get_value<int>("weather_wind", 0) == 0) return std::string();
+    const Lang lang = parse_lang(ds.get_value("language", "en"));
+    return wind_suffix(display_strings(lang).wind, windMs, windDeg);
+}
+
 static WeatherResult readWeatherFromOpenMeteo(const WeatherLocation& loc, bool mirror)
 {
     WeatherResult res;
     auto& ds = DataStore::getInstance();
-    char url[256];
+    char url[320];
     snprintf_P(url, sizeof(url), OPEN_METEO_URL, loc.lat, loc.lon);
 
     std::map<std::string, std::string> v;
@@ -160,11 +185,13 @@ static WeatherResult readWeatherFromOpenMeteo(const WeatherLocation& loc, bool m
         return res;
     }
     const bool night = parse_value(v["/root/current/is_day"], 1) == 0;
+    const float windMs  = parse_value(v["/root/current/wind_speed_10m"], NAN);
+    const float windDeg = parse_value(v["/root/current/wind_direction_10m"], NAN);
     const Lang lang = parse_lang(ds.get_value("language", "en"));
     const int owmId = wmo_to_owm(nowCode);
     const std::string description = wmo_description(laterCode, lang);
     res.iconIndex = weatherIconIndex(owmId, night);
-    publishWeather(loc, mirror, owmId, description, nowT);
+    publishWeather(loc, mirror, owmId, description, nowT, windMs, windDeg);
 
     // Same layout as the OWM message. Open-Meteo has no place names, so the
     // label is weather_<id>_name, else the id (legacy: none).
@@ -172,9 +199,9 @@ static WeatherResult readWeatherFromOpenMeteo(const WeatherLocation& loc, bool m
     char msg[160];
     snprintf(msg, sizeof(msg), "%s%s%.1f\xF7" "C (%.1f\xF7" "C, %s)",
              name.c_str(), name.empty() ? "" : ": ", nowT, laterT, description.c_str());
-    logPrintf("WTH", "%sOpen-Meteo: %.1f C now (code %d), %.1f C in 6 h, %s",
-              locTag(loc).c_str(), nowT, nowCode, laterT, description.c_str());
-    res.message = msg;
+    logPrintf("WTH", "%sOpen-Meteo: %.1f C now (code %d), %.1f C in 6 h, %s, wind %.1f m/s %.0f deg",
+              locTag(loc).c_str(), nowT, nowCode, laterT, description.c_str(), windMs, windDeg);
+    res.message = std::string(msg) + windText(windMs, windDeg);
     return res;
 }
 
@@ -244,18 +271,20 @@ static WeatherResult readWeatherFromOWM(const WeatherLocation& loc, const std::s
     bool night = !iconField.empty() && iconField.back() == 'n';
     res.iconIndex = (conditionId > 0) ? weatherIconIndex(conditionId, night) : -1;
 
-    publishWeather(loc, mirror, conditionId, description, currentTemp);
+    const float windMs  = parse_value(currentWeather["/root/wind/speed"], NAN);
+    const float windDeg = parse_value(currentWeather["/root/wind/deg"], NAN);
+    publishWeather(loc, mirror, conditionId, description, currentTemp, windMs, windDeg);
 
     char logInfo[256];
     snprintf_P(logInfo, sizeof(logInfo), WEATHER_FMT_LOG,
         cityName.c_str(), currentTemp, forecastTemp, description.c_str());
-    logPrintf("WTH", "%s%s", locTag(loc).c_str(), logInfo);
+    logPrintf("WTH", "%s%s, wind %.1f m/s %.0f deg", locTag(loc).c_str(), logInfo, windMs, windDeg);
 
     char weatherInfo[256];
     snprintf_P(weatherInfo, sizeof(weatherInfo), WEATHER_FMT_DISP,
         cityName.c_str(), currentTemp, forecastTemp, description.c_str());
 
-    res.message = weatherInfo;
+    res.message = std::string(weatherInfo) + windText(windMs, windDeg);
     return res;
 }
 

@@ -31,7 +31,7 @@ Pins are board-specific and defined in `include/pins.hpp`.
 | Feature | Config key(s) |
 |---------|--------------|
 | Clock + date display (bottom-right pixel blinks while WiFi is down) | `language` (`en`/`fr`/`pl`/`it`/`es`/`pt`/`de`), `timezone`, `clock_style` |
-| Weather forecast (Open-Meteo, no key; or OpenWeatherMap) | `enable_weather`, `weather_provider`, `weather_<id>_lat`/`_lon`/`_city_id`/`_name` (up to 4 locations, shown in turn), `weather_api_key`, `weather_interval_min` (condition icon prepended to the scroll; `weather_<id>_temp`/`_desc`/`_id` placeholders, plus the deprecated unprefixed `weather_temp`/`weather_desc`/`weather_id` for the first location) |
+| Weather forecast (Open-Meteo, no key; or OpenWeatherMap) | `enable_weather`, `weather_provider`, `weather_<id>_lat`/`_lon`/`_city_id`/`_name` (up to 4 locations, shown in turn), `weather_api_key`, `weather_interval_min`, `weather_wind` (condition icon prepended to the scroll, current wind optionally appended; `weather_<id>_temp`/`_desc`/`_id`/`_wind`/`_wind_dir` placeholders, plus the deprecated unprefixed `weather_temp`/`weather_desc`/`weather_id` for the first location) |
 | LHC beam status (CERN) | `enable_lhc` |
 | Sensors (multiple drivers) | `sensors`, `sensor_interval`, `temp_offset`, `humidity_offset`, `pressure_offset`, `co2_offset`, `sensor_display`, `sensor_readout_interval`, `sensor_hold_s` |
 | Custom scrolling messages | `message_<name>_*`, `msg_interval` |
@@ -208,6 +208,7 @@ Key config keys (a searchable version of these tables, where a click on a key re
 | `weather_<id>_provider` | *(empty)* | `owm` or `open-meteo`: overrides `weather_provider` for this location, so one place can use each backend |
 | `weather_api_key` | — | OpenWeatherMap API key, shared by all locations |
 | `weather_interval_min` | `30` | Minutes between weather fetches of every location (10–1440); failed fetches retry with 1, 2, 4… min backoff (max 10 min) |
+| `weather_wind` | `0` | `1` appends the current wind to every location's scroll, e.g. `wind: 9.0m/s NNE` (m/s, 16-point compass; the direction is left out below 0.3 m/s). The `weather_<id>_wind` and `weather_<id>_wind_dir` placeholders are filled either way |
 | `weather_lat` / `weather_lon` / `weather_city_id` / `weather_name` | `sun_lat` / `sun_lon` | The single-location form, used only while no `weather_<id>_*` location exists (coordinates fall back to the sunrise location). Ignored, and flagged in the web UI, once a named location is configured |
 | `ow_api_key` / `ow_city_id` / `ow_interval_min` | — | **Deprecated**, removed in 0.9.0: still read as a fallback for `weather_api_key`, `weather_city_id` and `weather_interval_min` |
 | `config_warn_interval_min` | `60` | Minutes between "Check your config" scrolls while the config uses deprecated keys (`0` = off). The web UI home and config pages list them too |

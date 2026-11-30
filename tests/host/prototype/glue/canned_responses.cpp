@@ -9,7 +9,7 @@
 namespace
 {
 const char kOwmWeather[] =
-    R"({"main":{"temp":21.4},"weather":[{"id":800,"icon":"01d"}]})";
+    R"({"main":{"temp":21.4},"weather":[{"id":800,"icon":"01d"}],"wind":{"speed":5.1,"deg":225}})";
 
 const char kOwmForecast[] =
     R"({"city":{"name":"Prototype"},"list":[

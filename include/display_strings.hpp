@@ -45,6 +45,7 @@ struct DisplayStrings {
     const char* ap_connect;   // followed by "<hostname>-setup"
     const char* ap_browse;    // followed by the portal address
     const char* check_config; // reminder that the config uses deprecated keys
+    const char* wind;         // label of the weather_wind suffix
 };
 
 inline const DisplayStrings& display_strings(Lang l)
@@ -52,31 +53,31 @@ inline const DisplayStrings& display_strings(Lang l)
     static const DisplayStrings kEn = {
         {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"},
         "Sunrise", "Sunset", "Sun: polar day!", "Sun: polar night!",
-        "Rebooting", "WiFi setup: connect to ", "then browse", "Check your config"};
+        "Rebooting", "WiFi setup: connect to ", "then browse", "Check your config", "wind"};
     static const DisplayStrings kFr = {
         {"Dim","Lun","Mar","Mer","Jeu","Ven","Sam"},
         "Lever", "Coucher", "Soleil: jour polaire!", "Soleil: nuit polaire!",
-        "Redemarrage", "Config WiFi: connectez-vous a ", "puis ouvrez", "Verifiez votre config"};
+        "Redemarrage", "Config WiFi: connectez-vous a ", "puis ouvrez", "Verifiez votre config", "vent"};
     static const DisplayStrings kPl = {
         {"Ndz","Pon","Wto","Sro","Czw","Pia","Sob"},
         "Wschod", "Zachod", "Slonce: dzien polarny!", "Slonce: noc polarna!",
-        "Restart", "Konfiguracja WiFi: polacz z ", "potem otworz", "Sprawdz konfiguracje"};
+        "Restart", "Konfiguracja WiFi: polacz z ", "potem otworz", "Sprawdz konfiguracje", "wiatr"};
     static const DisplayStrings kIt = {
         {"Dom","Lun","Mar","Mer","Gio","Ven","Sab"},
         "Alba", "Tramonto", "Sole: giorno polare!", "Sole: notte polare!",
-        "Riavvio", "Config WiFi: connettiti a ", "poi apri", "Controlla la config"};
+        "Riavvio", "Config WiFi: connettiti a ", "poi apri", "Controlla la config", "vento"};
     static const DisplayStrings kEs = {
         {"Dom","Lun","Mar","Mie","Jue","Vie","Sab"},
         "Amanecer", "Ocaso", "Sol: dia polar!", "Sol: noche polar!",
-        "Reiniciando", "Config WiFi: conectate a ", "luego abre", "Revisa tu config"};
+        "Reiniciando", "Config WiFi: conectate a ", "luego abre", "Revisa tu config", "viento"};
     static const DisplayStrings kPt = {
         {"Dom","Seg","Ter","Qua","Qui","Sex","Sab"},
         "Nascer", "Poente", "Sol: dia polar!", "Sol: noite polar!",
-        "Reiniciando", "Config WiFi: ligue-se a ", "depois abra", "Verifique a config"};
+        "Reiniciando", "Config WiFi: ligue-se a ", "depois abra", "Verifique a config", "vento"};
     static const DisplayStrings kDe = {
         {"So","Mo","Di","Mi","Do","Fr","Sa"},
         "Sonnenaufgang", "Sonnenuntergang", "Sonne: Polartag!", "Sonne: Polarnacht!",
-        "Neustart", "WLAN-Setup: verbinde mit ", "dann oeffne", "Konfiguration pruefen"};
+        "Neustart", "WLAN-Setup: verbinde mit ", "dann oeffne", "Konfiguration pruefen", "Wind"};
     switch (l) {
         case Lang::Fr: return kFr;
         case Lang::Pl: return kPl;

@@ -113,8 +113,9 @@ start web  "sensors=sim" "sim_temp=20" "message_hello_text=</textarea><b>x" "ow_
 start weather "sensors=stub" "enable_weather=1"
 
 # weather2: two named OpenWeatherMap locations, one with the deprecated
-# placeholder in a message; both are fetched and logged with their own tag
-start weather2 "sensors=stub" "enable_weather=1" "weather_city_id=" \
+# placeholder in a message; both are fetched and logged with their own tag,
+# with the wind shown (weather_wind=1) and published per location
+start weather2 "sensors=stub" "enable_weather=1" "weather_city_id=" "weather_wind=1" \
     "weather_paris_city_id=1" "weather_paris_name=Paris" \
     "weather_rome_city_id=2" "weather_rome_name=Rome" \
     "weather_lat=1" "weather_lon=2" "message_hot_text=It is {weather_temp}"
@@ -239,6 +240,13 @@ expect_log weather "18.7.*light rain"
 if grep -aq "failed to parse temperature\|missing city name" "$WORK/weather.log"; then fail "weather: parse failed"; else ok "weather: both responses parsed"; fi
 expect_log weather2 "\[WTH\] \[paris\] Paris: 21.4"
 expect_log weather2 "\[WTH\] \[rome\] Rome: 21.4"
+expect_log weather2 "\[WTH\] \[paris\] Paris: .*wind 5.1 m/s 225 deg"
+eval "pw=\$PORT_weather2"
+if curl -s --max-time 5 "http://127.0.0.1:$pw/api/runtime" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["entries"]
+sys.exit(0 if r.get("weather_paris_wind") == "5.1" and r.get("weather_rome_wind_dir") == "SW" else 1)' 2>/dev/null
+then ok "weather2: wind placeholders published"; else fail "weather2: wind placeholders missing"; fi
 expect_log deprecated "\[WTH\] Prototype: 21.4"   # old ow_* keys still work
 for c in weather2 deprecated; do
     eval "pd=\$PORT_$c"
