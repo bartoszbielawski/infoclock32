@@ -120,7 +120,7 @@ If the running firmware has neither the `/update` page nor `ota_password` config
 
 ### First boot
 
-On a freshly flashed device LittleFS is empty — all settings use defaults until the user saves via `/edit` or MQTT `/config`.
+On a freshly flashed device LittleFS is empty — all settings use defaults until the user saves via `/edit` or MQTT `/config` (both write `/config.txt`, so a change survives a reboot). One `key=value` line may be at most 127 characters: a longer value is refused with a log line instead of being stored and silently dropped at the next boot.
 
 Connection is handled by [WiFiManager](https://github.com/tzapu/WiFiManager). On boot, `wifi_ssid`/`wifi_password` from config are tried first (without touching the stored cache); if they fail, the setup portal AP `<hostname>-setup` (default: `infoclock32-setup`) opens at `192.168.4.1` for `wifi_portal_timeout_s` seconds (default 180), then the device boots offline — a background monitor keeps retrying and reconnects whenever the network returns. Reboot the device to reopen the setup portal. All three editors — the `/wifi` web page, `/edit`, and the setup portal (its save is mirrored back into config) — write the same config keys, so the file always matches what the device uses. With `wifi_ssid` blank, a previously provisioned portal pair still connects first (useful after a filesystem reflash).
 
@@ -136,8 +136,8 @@ Access at `http://<device-ip>/` or `http://<hostname>.local/`
 
 | Route | Auth | Description |
 |-------|------|-------------|
-| `GET /` | — | Dashboard: status + quick controls (push, brightness, reboot) |
-| `GET /status` | — | Full system info (IP, heap, uptime, tasks), auto-refresh |
+| `GET /` | ✓ | Dashboard: status + quick controls (push, brightness, reboot) |
+| `GET /status` | ✓ | Full system info (IP, heap, uptime, tasks), auto-refresh |
 | `GET /log` | ✓ | Live log viewer (40 entries, newest first, auto-refresh 5 s) |
 | `GET /log/entries` | ✓ | Log JSON feed (`?since=<seq>` delta polling) |
 | `GET /edit` · `POST /edit` | ✓ | Edit `/config.txt`; reloads DataStore on save. *Download backup* / *Load from file* back up and restore the whole file |
@@ -154,7 +154,7 @@ Access at `http://<device-ip>/` or `http://<hostname>.local/`
 | `GET /frame` | ✓ | Matrix framebuffer as ASCII art (diagnostic) |
 | `GET /push` · `POST /push` | — | JSON message push: `?msg=Hello&speed=<ms>` (10–500). Answers at once with `{"ok":true,"queued":true}`; the message scrolls when the display is free (up to 4 waiting, in order). 503 "push queue full", or "status active" while a timed status is showing |
 
-Auth: HTTP Basic with any username and the `web_password` config value. Leave `web_password` empty to disable auth entirely. Note that `/push` is intentionally unauthenticated so scripts and automations can post messages without credentials, and `/metrics` is open for the same reason — it carries only non-sensitive system gauges, never config keys or secrets.
+Auth: HTTP Basic with any username and the `web_password` config value. Leave `web_password` empty to disable auth entirely. While it is set, every page and JSON endpoint needs credentials — including `/` and `/status`, which show the SSID, IP, hostname, MQTT broker and the task/stack table. Two routes stay open on purpose: `/push`, so scripts and automations can post messages without credentials, and `/metrics`, which carries only non-sensitive system gauges, never config keys or secrets. The password is capped at 32 characters: a longer one cannot be carried by the browser's Basic-auth header.
 
 **Security notes.** The web server speaks plain HTTP: Basic Auth only encodes the password, so anyone who can sniff the network can read it. It is meant for a trusted home LAN. Do not expose the device to the Internet; if you need remote access, put it behind a VPN or a TLS-terminating reverse proxy. A fresh device has no `web_password` (every route is open) and no `push_token` (anyone on the network can post to `/push`), so set both under **Actions** or in `/edit` after the first boot. The new password applies immediately, without a reboot.
 
@@ -198,9 +198,9 @@ Key config keys (a searchable version of these tables, where a click on a key re
 | `ab_min` / `ab_max` | `0` / `15` | Level limits for auto-brightness |
 | `ab_tau_s` | `10` | Smoothing time constant (s); the level also moves one step per second, with a dead band of 0.7 levels against flicker |
 | `ab_pause_s` | `600` | A manual brightness change (MQTT, `/actions`) pauses auto-brightness for this many seconds |
-| `web_password` | — | HTTP Basic Auth password (blank = open) |
+| `web_password` | — | HTTP Basic Auth password, at most 32 characters (blank = open) |
 | `ota_password` | — | ArduinoOTA password; blank disables OTA entirely |
-| `syslog_server` | — | UDP syslog destination IP (port 514) |
+| `syslog_server` | — | UDP syslog destination, port 514. A literal IP needs no lookup; a hostname is resolved once and retried at most once a minute, so a broken DNS server cannot stall the log (and the watchdog with it) |
 | `weather_provider` | `auto` | Which backend the locations use: `auto` (OpenWeatherMap when the location has a city ID and `weather_api_key` is set, otherwise Open-Meteo when it has coordinates), `owm`, or `open-meteo`. The weather task only starts at boot when at least one location is usable |
 | `weather_<id>_lat` / `weather_<id>_lon` | — | Open-Meteo location (free, no API key, plain HTTP so no TLS heap cost) of one named location. `<id>` is lowercase letters and digits, e.g. `geneva`. Up to 4 locations are shown in turn, in alphabetical order of their ids |
 | `weather_<id>_city_id` | — | OpenWeatherMap city ID of that location (needs `weather_api_key`) |
@@ -212,11 +212,11 @@ Key config keys (a searchable version of these tables, where a click on a key re
 | `weather_lat` / `weather_lon` / `weather_city_id` / `weather_name` | `sun_lat` / `sun_lon` | The single-location form, used only while no `weather_<id>_*` location exists (coordinates fall back to the sunrise location). Ignored, and flagged in the web UI, once a named location is configured |
 | `ow_api_key` / `ow_city_id` / `ow_interval_min` | — | **Deprecated**, removed in 0.9.0: still read as a fallback for `weather_api_key`, `weather_city_id` and `weather_interval_min` |
 | `config_warn_interval_min` | `60` | Minutes between "Check your config" scrolls while the config uses deprecated keys (`0` = off). The web UI home and config pages list them too |
-| `mqtt_server` / `mqtt_client_id` | — | MQTT broker and client ID |
+| `mqtt_server` / `mqtt_client_id` | — | MQTT broker and client ID. The ID is also the topic prefix and the subscription filter, so only `A-Z a-z 0-9 - _` are kept (up to 32 characters) |
 | `mqtt_user` / `mqtt_password` | — | MQTT credentials |
 | `enable_mqtt_discovery` | `1` | Publish Home Assistant discovery configs on connect (requires `enable_mqtt`) |
 | `push_token` | *(empty)* | When set, `/push` requires `?token=<value>`; empty keeps `/push` open |
-| `tls_verify` | `0` | `1` verifies HTTPS servers (weather, LHC, menu) against the built-in Mozilla root CAs (`certs/`); `0` keeps the old behaviour of not checking certificates |
+| `tls_verify` | `1` | Verifies HTTPS servers (weather, LHC, menu) against the built-in Mozilla root CAs (`certs/`). `0` disables verification, which lets anyone on the path read the API keys in the request and forge the replies the clock shows; the choice is reported at boot |
 | `mqtt_config_writes` | `1` | `0` ignores MQTT `<client>/config` writes entirely |
 | `sensors` | `auto` | Comma-separated list of sensor drivers, each polled every `sensor_interval` (max 4; the light sensor is not counted, see below) |
 | `bmp280_addr` / `bme280_addr` / `sht31_addr` | `0x76` / `0x76` / `0x44` | I2C address of that sensor (see Sensors) |
@@ -245,7 +245,7 @@ Key config keys (a searchable version of these tables, where a click on a key re
 | `wipe_interval` | `10` | Minutes between decorative wipe transitions on display hand-off; `0` disables |
 | `spi_sck` / `spi_mosi` / `spi_cs` | board defaults | Override the matrix SPI pins from `pins.hpp` |
 | `i2c_sda` / `i2c_scl` | board defaults | Override the I2C pins from `pins.hpp` |
-| `resto_restaurants` | `3` | Comma-separated Novae restaurant numbers |
+| `resto_restaurants` | `3` | Comma-separated Novae restaurant numbers (1–3). Unknown numbers are ignored and duplicates collapse: each entry is one ~55 KB TLS fetch on the shared HTTP line |
 | `novae_codes` | `CER103` | Novae API group code used for the menu fetches |
 | `resto_start_hour` / `resto_end_hour` | `9` / `14` | Hours between which the menu is fetched and displayed (end exclusive; window wraps midnight) |
 | `resto_scroll_ms` | `20` | Menu scroll speed, ms per step (10–100, higher = slower); each dish gets a display slice sized to finish its scroll (max 30 s), so the clock no longer cuts a long one |
