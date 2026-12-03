@@ -110,6 +110,11 @@ inline bool sameOriginRequest(const std::string& origin, const std::string& refe
 inline constexpr size_t kMaxConfigBody   = 24 * 1024;   // /edit
 inline constexpr size_t kMaxMessagesBody = 8 * 1024;    // /messages (sum of args)
 
+// A Basic-auth header carries "user:password" base64-encoded in one line; the
+// password is capped so it always fits (and so a typo cannot lock the owner out
+// of every page).
+inline constexpr size_t kMaxWebPassword = 32;
+
 inline bool bodyTooLarge(size_t length, size_t limit) { return length > limit; }
 
 // Human-readable notes about risky configuration, logged once at boot.
@@ -122,6 +127,8 @@ std::vector<std::string> securityWarnings(Store& ds)
 
     if (get("web_password").empty())
         w.push_back("web UI has no password (set web_password): anyone on the network can change settings");
+    if (get("tls_verify") == "0")
+        w.push_back("tls_verify=0: HTTPS certificates are not checked, so API keys and replies can be read or forged by anyone on the path");
     if (get("push_token").empty())
         w.push_back("/push is open (set push_token to require ?token=...)");
 

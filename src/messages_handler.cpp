@@ -43,6 +43,7 @@ void handle_messages()
     auto& ds = DataStore::getInstance();
     String result;
     bool   resultOk = true;
+    String rejected;   // name of a message slot whose text did not fit
 
     if (server.method() == HTTP_POST)
     {
@@ -77,7 +78,14 @@ void handle_messages()
             }
             else
             {
-                ds.set_value(pfx + "_text",      text.c_str());
+                // A text that does not fit a 127-char config line would be
+                // dropped at the next boot: say so instead of "Saved.".
+                if (!ds.set_value(pfx + "_text", text.c_str()))
+                {
+                    rejected = name;
+                    resultOk = false;
+                    continue;
+                }
                 ds.set_value(pfx + "_start",     server.arg(String("s") + i).c_str());
                 ds.set_value(pfx + "_end",       server.arg(String("e") + i).c_str());
                 ds.set_value(pfx + "_countdown", server.arg(String("c") + i).c_str());
@@ -106,18 +114,38 @@ void handle_messages()
             else
             {
                 std::string pfx = "message_" + std::string(newName.c_str());
-                ds.set_value(pfx + "_text",      newText.c_str());
-                ds.set_value(pfx + "_start",     server.arg("newstart").c_str());
-                ds.set_value(pfx + "_end",       server.arg("newend").c_str());
-                ds.set_value(pfx + "_countdown", server.arg("newcountdown").c_str());
+                if (!ds.set_value(pfx + "_text", newText.c_str()))
+                {
+                    rejected = newName;
+                    resultOk = false;
+                }
+                else
+                {
+                    ds.set_value(pfx + "_start",     server.arg("newstart").c_str());
+                    ds.set_value(pfx + "_end",       server.arg("newend").c_str());
+                    ds.set_value(pfx + "_countdown", server.arg("newcountdown").c_str());
+                }
             }
         }
 
         if (resultOk)
         {
+            if (!ds.save_to_file("/config.txt"))
+                result = "&#9888; Saved in RAM only: writing /config.txt failed.";
+            else
+            {
+                logPrintf("WEB", "custom messages saved via /messages");
+                result = "&#10003; Saved.";
+            }
+        }
+        else if (!rejected.isEmpty())
+        {
+            // Keep whatever else was valid, but never claim the whole form was
+            // saved when a text was refused.
             ds.save_to_file("/config.txt");
-            logPrintf("WEB", "custom messages saved via /messages");
-            result = "&#10003; Saved.";
+            result = "&#9888; Message &ldquo;" + htmlEsc(rejected) +
+                     "&rdquo; is too long for one config line (about 100 characters); "
+                     "the rest was saved.";
         }
     }
 

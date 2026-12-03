@@ -50,6 +50,30 @@ int main()
         CHECK(w.blocked(43), "locks again");
     }
 
+    // 64-bit clock: the web task feeds the throttle from esp_timer microseconds,
+    // so values are far past a 32-bit millis() wrap. A lock-out must stay a
+    // minute, not turn into weeks.
+    {
+        AuthThrottle big(2, 60, 60);
+        const int64_t base = 4294967;   // ~49.7 days in seconds
+        big.recordFailure(base); big.recordFailure(base + 1);
+        CHECK(big.blocked(base + 2), "locks past the millis() wrap");
+        CHECK(big.retryAfter(base + 2) == 59, "retry-after stays ~60 s, got %d",
+              big.retryAfter(base + 2));
+        CHECK(!big.blocked(base + 62), "unlocks a minute later, not weeks");
+    }
+
+    // TLS verification is on by default now: an explicit opt-out must be flagged.
+    {
+        FakeStore store;
+        store.m["web_password"] = "x"; store.m["push_token"] = "y";
+        store.m["tls_verify"] = "0";
+        const auto w = securityWarnings(store);
+        bool found = false;
+        for (const auto& line : w) if (line.find("tls_verify") != std::string::npos) found = true;
+        CHECK(found, "tls_verify=0 is reported at boot");
+    }
+
     // push token
     CHECK(pushTokenOk("", ""), "no token configured: open");
     CHECK(pushTokenOk("", "anything"), "no token configured: any value ok");

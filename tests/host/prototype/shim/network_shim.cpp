@@ -19,6 +19,26 @@
 WiFiClass WiFi;
 EspClass ESP;
 
+// ── WiFiClass ────────────────────────────────────────────────────────────────
+
+int WiFiClass::hostByName(const char* name, IPAddress& out)
+{
+    if (!name) return 0;
+    if (out.fromString(name)) return 1;   // literal address: no lookup at all
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* result = nullptr;
+    if (getaddrinfo(name, nullptr, &hints, &result) != 0 || !result) return 0;
+
+    const auto* sin = reinterpret_cast<const sockaddr_in*>(result->ai_addr);
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(&sin->sin_addr.s_addr);
+    out = IPAddress(b[0], b[1], b[2], b[3]);
+    freeaddrinfo(result);
+    return 1;
+}
+
 // ── WiFiClient ───────────────────────────────────────────────────────────────
 
 WiFiClient::WiFiClient() = default;
@@ -135,6 +155,26 @@ int WiFiUDP::begin(uint16_t)
 {
     if (fd_ < 0) fd_ = socket(AF_INET, SOCK_DGRAM, 0);
     return fd_ >= 0 ? 1 : -1;
+}
+
+bool WiFiUDP::beginPacket(IPAddress ip, uint16_t port)
+{
+    stop();
+    fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd_ < 0) return false;
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(ip.asUint32());
+    if (::connect(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
+    {
+        stop();
+        return false;
+    }
+    host_ = ip.toString().c_str();
+    port_ = port;
+    return true;
 }
 
 bool WiFiUDP::beginPacket(const char* host, uint16_t port)

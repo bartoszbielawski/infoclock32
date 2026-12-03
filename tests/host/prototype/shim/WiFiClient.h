@@ -82,6 +82,14 @@ private:
     size_t pos_ = 0;
 };
 
+// Device parity for HTTPClient::setFollowRedirects().
+enum followRedirects_t
+{
+    HTTPC_DISABLE_FOLLOW_REDIRECTS = 0,
+    HTTPC_STRICT_FOLLOW_REDIRECTS,
+    HTTPC_FOLLOW_REDIRECTS
+};
+
 class HTTPClient
 {
 public:
@@ -90,6 +98,9 @@ public:
     void useHTTP10(bool) {}
     void setConnectTimeout(int32_t) {}
     void setTimeout(uint16_t) {}
+    // The shim has no redirect handling: a 3xx reaches the caller as-is, which
+    // is what the firmware sees when following is off.
+    void setFollowRedirects(followRedirects_t) {}
     int GET();
     String getString() const { return body_; }
     int getSize() const { return (int)body_.length(); }

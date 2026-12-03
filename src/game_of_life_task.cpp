@@ -185,11 +185,11 @@ void game_of_life_task(void* /*parameter*/)
 
         if (!is_night_now(ds, time(nullptr)))
         {
-            // The burst holds the display for up to burst_s — extend every
-            // task waiting on the display (they cannot beat while blocked).
+            // The burst holds the display for up to burst_s; the tasks queued
+            // behind it are kept out of the watchdog's hands by renewHold(),
+            // which every burst frame calls (see DisplayHold).
             // Block (not timeout-acquire): a timed-out request would linger
             // in the manager queue as a dead entry and poison the handshake.
-            task_grace_all(burst_s * 1000 + 10000);
             if (auto display = rmd.acquire())
             {
                 if (board.live)

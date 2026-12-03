@@ -44,7 +44,8 @@ static bool    pendingFlashFull  = true;   // full = strobe lit matrix; false = 
 
 static std::string mqtt_client_id()
 {
-    return DataStore::getInstance().get_value("mqtt_client_id", "infoclock32");
+    return sanitizeMqttClientId(
+        DataStore::getInstance().get_value("mqtt_client_id", "infoclock32"));
 }
 
 // Publish to <clientId>/publish/<key> with retain — the same topics the
@@ -139,8 +140,20 @@ static void onMessage(char *topic, byte *payload, unsigned int length)
             DataStore::getInstance().get_value<int>("mqtt_config_writes", 1) != 0, key, value);
         if (r == MqttConfigResult::Ok)
         {
-            DataStore::getInstance().set_value(key, value);
-            logPrintf("MQT", "/config set '%s' = '%s'", key.c_str(), value.c_str());
+            // Persist: every other write path saves, and the README says MQTT
+            // /config changes a setting. Without this the value survives only
+            // until the next reboot - with a log line claiming success.
+            if (DataStore::getInstance().set_value(key, value))
+            {
+                if (DataStore::getInstance().save_to_file("/config.txt"))
+                    logPrintf("MQT", "/config set '%s' = '%s'", key.c_str(), value.c_str());
+                else
+                    logPrintf("MQT", "/config set '%s' in RAM only: the file save failed", key.c_str());
+            }
+            else
+            {
+                logPrintf("MQT", "/config '%s' refused: value does not fit a config line", key.c_str());
+            }
         }
         else
         {
@@ -258,7 +271,7 @@ static void onMessage(char *topic, byte *payload, unsigned int length)
     else if (topicStr.endsWith("/request"))
     {
         DataStore &ds = DataStore::getInstance();
-        std::string clientId = ds.get_value("mqtt_client_id", "infoclock32");
+        std::string clientId = mqtt_client_id();
         std::string varName(buf);
 
         if (isSecretKey(varName))
@@ -289,7 +302,7 @@ static bool reconnect()
 
     enlarge_mqtt_buffer();
 
-    std::string clientId = ds.get_value("mqtt_client_id", "infoclock32");
+    std::string clientId = mqtt_client_id();
     std::string user     = ds.get_value("mqtt_user", "");
     std::string pass     = ds.get_value("mqtt_password", "");
 

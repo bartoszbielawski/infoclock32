@@ -31,6 +31,24 @@ inline const char* mqttConfigResultText(MqttConfigResult r)
     return "?";
 }
 
+// Client id used in topics, in the subscription filter and in the Home
+// Assistant discovery ids. Only [A-Za-z0-9_-] survive: a '+' or '#' in the id
+// would widen the filter (mqtt_client_id="+" subscribes to "+/+", i.e. every
+// device's command topics on the broker), and '/' would move the device into
+// another topic branch. Empty or unusable input falls back to the default.
+inline std::string sanitizeMqttClientId(const std::string& raw,
+                                       const std::string& fallback = "infoclock32")
+{
+    std::string out;
+    for (char c : raw) {
+        const bool usable = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (usable) out += c;
+        if (out.size() >= 32) break;   // brokers rarely accept more
+    }
+    return out.empty() ? fallback : out;
+}
+
 // `payload` need not be NUL-terminated. On Ok, key/value hold the parts.
 inline MqttConfigResult parseMqttConfig(const char* payload, size_t len, bool writesEnabled,
                                         std::string& key, std::string& value)

@@ -40,6 +40,16 @@ int main()
           "uses the given length only");
     CHECK(std::strlen(mqttConfigResultText(MqttConfigResult::TooLong)) > 0, "result text");
 
+    // Client id: a '+' or '#' in the id would widen the subscription filter
+    // (mqtt_client_id="+" subscribes to "+/+", i.e. every device's commands).
+    CHECK(sanitizeMqttClientId("infoclock32") == "infoclock32", "plain id kept");
+    CHECK(sanitizeMqttClientId("clock-1_a") == "clock-1_a", "dash and underscore kept");
+    CHECK(sanitizeMqttClientId("+") == "infoclock32", "wildcard-only id falls back");
+    CHECK(sanitizeMqttClientId("a/+/#") == "a", "wildcards and slashes stripped");
+    CHECK(sanitizeMqttClientId("") == "infoclock32", "empty id falls back");
+    CHECK(sanitizeMqttClientId(std::string(64, 'x')).size() == 32, "id capped at 32 chars");
+    CHECK(sanitizeMqttClientId("\xc3\xa9" "clock") == "clock", "non-ASCII bytes dropped");
+
     if (failures) { printf("%d mqtt config check(s) FAILED\n", failures); return 1; }
     printf("all mqtt config checks passed\n");
     return 0;

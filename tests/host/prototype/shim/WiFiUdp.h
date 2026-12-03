@@ -9,6 +9,7 @@ public:
 
     int begin(uint16_t port);   // bind (optional for sending)
     bool beginPacket(const char* host, uint16_t port);
+    bool beginPacket(IPAddress ip, uint16_t port);   // no DNS: already resolved
     bool endPacket();
     void stop();
 

@@ -79,7 +79,10 @@ static void scrollCanvas(GFXcanvas1& canvas, LMDS& display, int speed, int steps
 
   vTaskDelay(10 * speed / portTICK_PERIOD_MS);
 
-  int last = canvas.width() - display.width() + steps;
+  // Last offset whose window still ends inside the canvas: copyCanvasToDisplay
+  // reads canvas pixels [i, i + display.width()), so anything past
+  // canvas.width() - display.width() would read past the canvas buffer.
+  const int last = canvas.width() - display.width();
   for (int i = 0; i <= last; i += steps)
   {
     // Preemption checkpoint (every frame): the trailing pause is skipped so

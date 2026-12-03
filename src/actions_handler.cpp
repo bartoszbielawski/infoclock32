@@ -244,13 +244,27 @@ void handle_actions()
         else if (action == "password")
         {
             String pw = server.arg("web_password");
-            DataStore::getInstance().set_value("web_password", pw.c_str());
-            DataStore::getInstance().save_to_file("/config.txt");
-            if (pw.isEmpty())
-                result = "&#10003; Password cleared &mdash; web UI is now open.";
+            if (pw.length() > kMaxWebPassword)
+            {
+                // A longer password would not fit the Basic-auth header the
+                // browser sends, and every login attempt would fail.
+                result = "&#9888; Password not changed: at most 32 characters.";
+                logPrintf("WEB", "web_password refused: %u characters, limit %u",
+                          (unsigned)pw.length(), (unsigned)kMaxWebPassword);
+            }
+            else if (!DataStore::getInstance().set_value("web_password", pw.c_str()))
+            {
+                result = "&#9888; Password not changed: value does not fit a config line.";
+            }
             else
-                result = "&#10003; Password updated.";
-            logPrintf("WEB", "web_password %s via /actions", pw.isEmpty() ? "cleared" : "changed");
+            {
+                DataStore::getInstance().save_to_file("/config.txt");
+                if (pw.isEmpty())
+                    result = "&#10003; Password cleared &mdash; web UI is now open.";
+                else
+                    result = "&#10003; Password updated.";
+                logPrintf("WEB", "web_password %s via /actions", pw.isEmpty() ? "cleared" : "changed");
+            }
         }
     }
 

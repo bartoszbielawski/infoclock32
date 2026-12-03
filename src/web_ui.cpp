@@ -1,6 +1,8 @@
 #include <Arduino.h>
+#include <esp_timer.h>
 #include <WiFi.h>
 #include <mbedtls/base64.h>
+#include <vector>
 #include <data_store.hpp>
 #include <version.hpp>
 #include <web_ui.hpp>
@@ -223,7 +225,10 @@ void sendRowHtml(const char* label, const char* html)
 // web_password is read from DataStore on every request, so a change made
 // through any path (/actions, /edit, MQTT, serial) applies immediately.
 static AuthThrottle s_throttle;   // 5 bad logins -> 60 s lock-out
-static int64_t nowSeconds() { return (int64_t)(millis() / 1000UL); }
+// 64-bit monotonic seconds: millis() wraps after ~49.7 days, and the throttle
+// stores absolute times — a lock-out active across the wrap would otherwise
+// last weeks instead of a minute.
+static int64_t nowSeconds() { return (int64_t)(esp_timer_get_time() / 1000000LL); }
 
 bool check_auth_header()
 {
@@ -236,15 +241,18 @@ bool check_auth_header()
     if (!authHeader.startsWith("Basic ")) return false;
 
     String encoded = authHeader.substring(6);
-    unsigned char decoded[64] = {};
+    // Sized from the header: a fixed 64-byte buffer failed with
+    // MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL for a password of ~47 chars, which
+    // locked the owner out of every page until the config was edited over USB.
+    std::vector<unsigned char> decoded(encoded.length() + 1, 0);
     size_t decoded_len = 0;
-    if (mbedtls_base64_decode(decoded, sizeof(decoded) - 1, &decoded_len,
+    if (mbedtls_base64_decode(decoded.data(), decoded.size(), &decoded_len,
                               (const unsigned char*)encoded.c_str(), encoded.length()) != 0)
         return false;
-    decoded[decoded_len] = '\0';
+    decoded[decoded_len < decoded.size() ? decoded_len : decoded.size() - 1] = '\0';
 
     // Username is ignored — compare only the part after the colon.
-    String credentials((char*)decoded);
+    String credentials((char*)decoded.data());
     int colon = credentials.indexOf(':');
     String submitted = (colon != -1) ? credentials.substring(colon + 1) : credentials;
     bool ok = constantTimeEquals(std::string(submitted.c_str()), pw);

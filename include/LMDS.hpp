@@ -2,6 +2,7 @@
 #define LMDS_HPP
 
 #include <atomic>
+#include <mutex>
 #include <SPI.h>
 #include <LEDMatrixDriver.hpp>
 
@@ -64,7 +65,12 @@ public:
     void requestEnabled(bool enabled)    { pendingEnabled_ = enabled ? 1 : 0; }
 
     // Shadows LEDMatrixDriver::display() to apply pending requests first.
+    // The mutex serializes the SPI transfers against refreshIdle(): the
+    // housekeeping task checks "nobody holds the display" and then refreshes,
+    // and a holder granted in between would otherwise interleave its frame
+    // with the control-register writes.
     void display() {
+        std::lock_guard<std::mutex> io(io_);
         applyPending();
         if (millis() - lastRefreshMs_.load() >= kRefreshMs)
             refreshControl();
@@ -74,6 +80,7 @@ public:
     // For the housekeeping task while nobody holds the display: control
     // registers only, the frame is left alone.
     void refreshIdle() {
+        std::lock_guard<std::mutex> io(io_);
         applyPending();
         refreshControl();
     }
@@ -115,6 +122,7 @@ private:
         spi_.endTransaction();
     }
 
+    std::mutex  io_;          // guards the SPI transactions above
     SPIClass&   spi_;
     SPISettings settings_;
     uint8_t     modules_;

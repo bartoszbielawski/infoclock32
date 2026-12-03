@@ -128,7 +128,9 @@ void sensor_task(void* parameter)
         int hold_s = DataStore::getInstance().get_value<int>(CFG_HOLD, 0);
         if (hold_s < 0) hold_s = 0;
         if (hold_s > 30) hold_s = 30;
-        int holdMs = hold_s * 1000;
+        // -1 is the "no explicit hold" value the scroll understands; passing 0
+        // would draw every item back-to-back and leave only the last readable.
+        int holdMs = hold_s > 0 ? hold_s * 1000 : -1;
 
         // What to show, in what order; empty list = never scroll
         const std::string displayCfg =
@@ -166,6 +168,7 @@ void sensor_task(void* parameter)
         off.humidity = rhOffset;
         off.pressure = pressOffset;
         off.co2 = co2Offset;
+        off = clampOffsets(off);
         SensorRound::Result res = round.step(now, interval_s, off);
         unsigned got = 0;   // measurements updated by any read in this step
         for (const auto& rd : res.reads)

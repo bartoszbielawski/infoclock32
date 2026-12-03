@@ -59,11 +59,19 @@
 #include <logger.hpp>
 
 // Address for an I2C sensor: the autodetected one if given, else the config
-// key, else the chip's default.
+// key, else the chip's default. Anything outside the 7-bit range a device can
+// actually answer on falls back to the default instead of wrapping modulo 256
+// (300 would otherwise become 0x2C and silently talk to another device).
 template <class Store>
 inline uint8_t i2cAddr(Store& ds, const char* key, int def, int override)
 {
-    return (uint8_t)(override >= 0 ? override : ds.template get_value<int>(key, def));
+    const int configured = override >= 0 ? override : ds.template get_value<int>(key, def);
+    if (configured < 0x08 || configured > 0x77) {
+        logPrintf("I2C", "%s=%d is not a usable 7-bit address, using 0x%02X",
+                  key, configured, (unsigned)def);
+        return (uint8_t)def;
+    }
+    return (uint8_t)configured;
 }
 
 // Instantiate one sensor for a known type, reading its address/pin from the

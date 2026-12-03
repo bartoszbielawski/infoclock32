@@ -20,8 +20,12 @@ inline long parse_value(const std::string& s, long default_value)
     return sscanf(s.c_str(), "%ld", &result) == 1 ? result : default_value;
 }
 
+// "nan" and "inf" parse fine with %f, but a non-finite reading then spreads
+// into offsets, averages and int casts (float -> int of inf/NaN is undefined
+// behaviour). Treat them as unparsable and keep the default.
 inline float parse_value(const std::string& s, float default_value)
 {
     float result;
-    return sscanf(s.c_str(), "%f", &result) == 1 ? result : default_value;
+    if (sscanf(s.c_str(), "%f", &result) != 1) return default_value;
+    return std::isfinite(result) ? result : default_value;
 }

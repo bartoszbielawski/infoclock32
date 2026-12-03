@@ -46,6 +46,13 @@ int main()
     CHECK(get(parseConfigText(edge + "\n"), "k").size() == CONFIG_MAX_LINE - 2, "line at the limit is kept");
     CHECK(get(parseConfigText(edge + "z\n"), "k") == "<default>", "one past the limit is dropped");
 
+    // configLineFits(): what DataStore::set_value() refuses to store, because
+    // parseConfigText() would drop the line and the next save would remove it.
+    CHECK(configLineFits("k", std::string(CONFIG_MAX_LINE - 2, 'y')), "line at the limit fits");
+    CHECK(!configLineFits("k", std::string(CONFIG_MAX_LINE - 1, 'y')), "one byte over does not fit");
+    CHECK(!configLineFits(std::string(120, 'k'), std::string(10, 'v')), "long key counted too");
+    CHECK(configLineFits("message_x_text", ""), "empty value fits");
+
     if (failures == 0) printf("config_parse: all checks passed\n");
     return failures ? 1 : 0;
 }

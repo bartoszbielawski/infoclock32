@@ -270,8 +270,8 @@ static void run_status(ResourceManager<LMDS>& rmd, Status s)
         if (elapsedMs >= s.durationS * 1000UL) break;
 
         // Everyone else waits on the display for the whole status: keep the
-        // watchdog from reading that as a hang.
-        task_grace_all(elapsedMs + 90000);
+        // watchdog from reading that as a hang, but only for those tasks (see
+        // renewHold). Unrelated tasks stay supervised.
 
         const uint32_t sec = elapsedMs / 1000;
 

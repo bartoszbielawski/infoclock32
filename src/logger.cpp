@@ -18,6 +18,14 @@ static uint32_t             logNextSeq = 1; // seq 0 is reserved as "nothing see
 static SemaphoreHandle_t   logMutex   = nullptr;
 static WiFiUDP             udp;
 static String              syslogServer;
+// Syslog bookkeeping. The destination is resolved once and cached: a
+// gethostbyname() per line blocks for seconds when the DNS server is away,
+// and logPrintf runs from the watchdog supervisor, which must feed the TWDT.
+static SemaphoreHandle_t   syslogMutex       = nullptr;
+static IPAddress           syslogAddr;              // 0.0.0.0 until resolved
+static uint32_t            syslogResolveMs    = 0;
+static bool                syslogResolveTried = false;
+static constexpr uint32_t  kSyslogResolveRetryMs = 60000;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -31,18 +39,53 @@ static void getTimestamp(char *buf, size_t len)
              t->tm_hour, t->tm_min, t->tm_sec);
 }
 
+// Destination address of the syslog server, or false when it has none (yet).
+// A literal IP needs no lookup at all; a hostname is resolved at most once a
+// minute, so a broken DNS server costs one slow log line per minute instead of
+// one per line. Caller must hold syslogMutex.
+static bool syslogAddress(IPAddress& out)
+{
+    IPAddress literal;
+    if (literal.fromString(syslogServer.c_str()))
+    {
+        out = literal;
+        return true;
+    }
+    if (syslogAddr != IPAddress())
+    {
+        out = syslogAddr;
+        return true;
+    }
+    if (WiFi.status() != WL_CONNECTED) return false;
+    if (syslogResolveTried && millis() - syslogResolveMs < kSyslogResolveRetryMs) return false;
+    syslogResolveTried = true;
+    syslogResolveMs = millis();
+    if (!WiFi.hostByName(syslogServer.c_str(), syslogAddr)) return false;
+    out = syslogAddr;
+    return true;
+}
+
 static void sendSyslog(const char *tag, const char *msg)
 {
+    if (syslogServer.isEmpty() || !syslogMutex) return;
     if (WiFi.status() != WL_CONNECTED) return;
-    if (syslogServer.isEmpty()) return;
-    if (!udp.beginPacket(syslogServer.c_str(), SYSLOG_PORT)) return;
 
-    char ts[24];
-    getTimestamp(ts, sizeof(ts));
+    // One sender at a time: WiFiUDP keeps the remote address, the tx buffer and
+    // the socket in the object, so two tasks interleaving beginPacket/write
+    // would merge or split datagrams. Bounded wait: a stuck peer must not block
+    // a display hold.
+    if (xSemaphoreTake(syslogMutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+    IPAddress dest;
+    if (syslogAddress(dest) && udp.beginPacket(dest, SYSLOG_PORT))
+    {
+        char ts[24];
+        getTimestamp(ts, sizeof(ts));
 
-    // RFC 3164 — facility 1 (user), severity 6 (info) → priority 14
-    udp.printf("<14>1 %s %s %s - - - %s", ts, WiFi.getHostname(), tag, msg);
-    udp.endPacket();
+        // RFC 3164 — facility 1 (user), severity 6 (info) → priority 14
+        udp.printf("<14>1 %s %s %s - - - %s", ts, WiFi.getHostname(), tag, msg);
+        udp.endPacket();
+    }
+    xSemaphoreGive(syslogMutex);
 }
 
 // ── public API ────────────────────────────────────────────────────────────────
@@ -50,6 +93,7 @@ static void sendSyslog(const char *tag, const char *msg)
 void logger_init()
 {
     logMutex = xSemaphoreCreateMutex();
+    syslogMutex = xSemaphoreCreateMutex();
     syslogServer = DataStore::getInstance().get_value("syslog_server", "").c_str();
     if (!syslogServer.isEmpty())
         Serial.printf("Logger: syslog → %s:%d\n", syslogServer.c_str(), SYSLOG_PORT);
@@ -90,9 +134,15 @@ void logPrintf(const char *tag, const char *format, ...)
     }
 }
 
-const std::deque<LogEntry> &getLogHistory()
+size_t copyLogHistory(std::vector<LogEntry>& out, size_t maxEntries)
 {
-    return logHistory;
+    if (!logMutex) return 0;
+    if (xSemaphoreTake(logMutex, pdMS_TO_TICKS(100)) != pdTRUE) return 0;
+    for (auto it = logHistory.rbegin(); it != logHistory.rend() && out.size() < maxEntries; ++it)
+        out.push_back(*it);
+    const size_t copied = out.size();
+    xSemaphoreGive(logMutex);
+    return copied;
 }
 
 uint32_t getLogSeq()

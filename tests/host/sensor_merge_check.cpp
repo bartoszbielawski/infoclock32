@@ -198,6 +198,24 @@ int main()
         CHECK(!exceedsSensorCap(m, d, 4), "a fast sensor doesn't take a round slot");
     }
 
+    // Calibration offsets are clamped: a typo must not shift a reading out of
+    // range (each offset also ends in a float -> int conversion downstream).
+    {
+        SensorOffsets o;
+        o.temp = 500.0f; o.humidity = -500.0f; o.pressure = 80.0f; o.co2 = 50000.0f;
+        const SensorOffsets c = clampOffsets(o);
+        CHECK(c.temp == 20.0f, "temp clamped to +20");
+        CHECK(c.humidity == -20.0f, "humidity clamped to -20");
+        CHECK(c.pressure == 50.0f, "pressure clamped to +50");
+        CHECK(c.co2 == 1000.0f, "co2 clamped to +1000");
+
+        SensorOffsets ok;
+        ok.temp = -1.5f; ok.humidity = 2.0f; ok.pressure = -3.0f; ok.co2 = 40.0f;
+        const SensorOffsets kept = clampOffsets(ok);
+        CHECK(kept.temp == -1.5f && kept.humidity == 2.0f && kept.pressure == -3.0f &&
+              kept.co2 == 40.0f, "plausible offsets kept as they are");
+    }
+
     if (failures) { printf("%d sensor merge check(s) FAILED\n", failures); return 1; }
     printf("all sensor merge checks passed\n");
     return 0;

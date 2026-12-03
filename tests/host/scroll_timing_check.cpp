@@ -13,17 +13,20 @@ int main()
     CHECK(scroll_duration_ms(10, 30) == 3000, "fit: %u", scroll_duration_ms(10, 30));
     CHECK(scroll_duration_ms(0, 30) == 3000, "empty: %u", scroll_duration_ms(0, 30));
 
-    // 11 chars = 66 px: last = 3, frames = 4 -> (110 + 4) * 30.
-    CHECK(scroll_duration_ms(11, 30) == 114 * 30, "11ch: %u", scroll_duration_ms(11, 30));
+    // 11 chars = 66 px: last = 2, frames = 3 -> (110 + 3) * 30.
+    CHECK(scroll_duration_ms(11, 30) == 113 * 30, "11ch: %u", scroll_duration_ms(11, 30));
 
-    // 40 chars = 240 px: last = 177, frames = 178 -> 288 * 30 = 8640 ms.
-    CHECK(scroll_duration_ms(40, 30) == 8640, "40ch: %u", scroll_duration_ms(40, 30));
+    // 40 chars = 240 px: last = 176, frames = 177 -> 287 * 30 = 8610 ms.
+    CHECK(scroll_duration_ms(40, 30) == 8610, "40ch: %u", scroll_duration_ms(40, 30));
+
+    // The last frame still fits: canvas - display width, never past the canvas.
+    CHECK(scroll_duration_ms(11, 30) < scroll_duration_ms(12, 30), "monotonic in length");
 
     // Linear in speed.
     CHECK(scroll_duration_ms(40, 10) * 3 == scroll_duration_ms(40, 30), "linear");
 
-    // steps = 2 halves the frame count (rounded up).
-    CHECK(scroll_duration_ms(40, 30, 64, 2) == (110 + 90) * 30, "steps2: %u",
+    // steps = 2 halves the frame count (rounded up): last = 176, frames = 89.
+    CHECK(scroll_duration_ms(40, 30, 64, 2) == (110 + 89) * 30, "steps2: %u",
           scroll_duration_ms(40, 30, 64, 2));
 
     // Guard rails.

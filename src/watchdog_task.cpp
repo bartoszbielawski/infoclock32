@@ -33,8 +33,11 @@ static void watchdog_task(void*)
 {
     registerTask("Watchdog", 4096);
     // The supervisor guards itself with the hardware task watchdog: if it ever
-    // wedges, it stops feeding and the TWDT panics → reboot.
-    esp_task_wdt_add(nullptr);
+    // wedges, it stops feeding and the TWDT panics → reboot. Say so when the
+    // subscription fails: the safety net then does not exist.
+    const esp_err_t wdtErr = esp_task_wdt_add(nullptr);
+    if (wdtErr != ESP_OK)
+        logPrintf("WDT", "esp_task_wdt_add failed (%d): the supervisor is unguarded", (int)wdtErr);
 
     logPrintf("WDT", "supervisor started, %d tasks registered",
               TaskRegistry::getInstance().count());

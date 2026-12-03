@@ -14,6 +14,15 @@
 // fresh key=value line.
 constexpr size_t CONFIG_MAX_LINE = 127;
 
+// True when `key=value` survives a round trip through the file: a longer line
+// is dropped by parseConfigText(), so storing it would show up as saved and
+// then vanish at the next reboot (and the save after that would remove the
+// line from the file for good).
+inline bool configLineFits(const std::string& key, const std::string& value)
+{
+    return key.size() + 1 + value.size() <= CONFIG_MAX_LINE;
+}
+
 inline std::map<std::string, std::string>
 parseConfigText(const std::string& text,
                 std::vector<std::string>* tooLong = nullptr)

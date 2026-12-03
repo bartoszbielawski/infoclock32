@@ -74,15 +74,14 @@ public:
         taskEXIT_CRITICAL(&mux_);
     }
 
-    // Broadcast grace: the caller is about to monopolise a shared resource
-    // (the display) for up to `ms`, which blocks everyone waiting on it.
-    // Warn state is deliberately preserved — only a real beat proves liveness.
-    void extendAll(uint32_t ms) {
+    // Raise the grace of one specific task (by handle): it is blocked behind a
+    // shared resource for up to `ms`, which is not a hang. This is how the
+    // display owners keep the watchdog quiet for the tasks queued behind them
+    // (ResourceManager::renewHold) without blinding it for everyone else.
+    void extendForHandle(TaskHandle_t handle, uint32_t ms) {
         taskENTER_CRITICAL(&mux_);
-        for (int i = 0; i < count_; i++) {
-            RegisteredTask& t = tasks_[i];
-            if (t.timeoutMs && !t.exited && ms > t.graceMs) t.graceMs = ms;
-        }
+        RegisteredTask* t = findLocked(handle);
+        if (t && t->timeoutMs && !t->exited && ms > t->graceMs) t->graceMs = ms;
         taskEXIT_CRITICAL(&mux_);
     }
 
@@ -138,6 +137,21 @@ public:
     int count() const { return count_; }
     const RegisteredTask& get(int i) const { return tasks_[i]; }
 
+    // Copy of a slot's immutable fields, taken under the lock: add() rewrites a
+    // slot when a task restarts (Push, Status), so an unlocked read can pair a
+    // name with another start's stack size.
+    bool entryInfo(int i, char* nameOut, size_t nameLen, uint32_t& totalStack) {
+        bool ok = false;
+        taskENTER_CRITICAL(&mux_);
+        if (i >= 0 && i < count_) {
+            strlcpy(nameOut, tasks_[i].name, nameLen);
+            totalStack = tasks_[i].totalStack;
+            ok = true;
+        }
+        taskEXIT_CRITICAL(&mux_);
+        return ok;
+    }
+
 private:
     RegisteredTask* findLocked(TaskHandle_t handle) {
         for (int i = 0; i < count_; i++)
@@ -161,9 +175,6 @@ inline void task_heartbeat() { TaskRegistry::getInstance().beat(); }
 
 // A planned long sleep/wait of up to `ms` starts now.
 inline void task_heartbeat_grace(uint32_t ms) { TaskRegistry::getInstance().extend(ms); }
-
-// The caller is about to block everyone else on a shared resource for up to `ms`.
-inline void task_grace_all(uint32_t ms) { TaskRegistry::getInstance().extendAll(ms); }
 
 // The caller is about to delete its own task.
 inline void task_mark_exited() { TaskRegistry::getInstance().markExited(); }

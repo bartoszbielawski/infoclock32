@@ -13,6 +13,7 @@
 #include <config_utils.hpp>
 #include <config_parse.hpp>
 #include <config_view.hpp>
+#include <logger.hpp>
 #include <Arduino.h>
 
 class DataStore
@@ -70,14 +71,23 @@ public:
         return true;
     }
 
-    void set_value(const std::string& key, const std::string& value)
+    // Store one key. False when the key or the value is unusable: keys that
+    // cannot round-trip through config.txt are refused, line breaks in values
+    // are folded to spaces (see config_utils.hpp), and a value that would make
+    // the line longer than CONFIG_MAX_LINE is rejected instead of being kept
+    // until the next reboot quietly drops it.
+    bool set_value(const std::string& key, const std::string& value)
     {
-        // Keys that cannot round-trip through config.txt are refused, and line
-        // breaks in values are folded to spaces (see config_utils.hpp).
-        if (!isValidConfigKey(key)) return;
+        if (!isValidConfigKey(key)) return false;
         std::string clean = sanitizeConfigValue(value);
+        if (!configLineFits(key, clean)) {
+            logPrintf("CFG", "'%s' not stored: %u-char value does not fit a %u-char config line",
+                      key.c_str(), (unsigned)clean.size(), (unsigned)CONFIG_MAX_LINE);
+            return false;
+        }
         std::lock_guard<std::mutex> lock(data_mutex_);
         data[key] = clean;
+        return true;
     }
 
     void remove_value(const std::string& key)
@@ -97,7 +107,11 @@ public:
         return keys;
     }
 
-    void save_to_file(const std::string& filename)
+    // Rewrite the file from the in-memory config, keeping comments and blank
+    // lines of the existing file. False when nothing was written: the previous
+    // file is then intact (a truncated or half-renamed config would take the
+    // Wi-Fi and MQTT credentials with it).
+    bool save_to_file(const std::string& filename)
     {
         // Snapshot under data_mutex_, then do the filesystem work without it
         // so get_value() readers never block on flash I/O. save_mutex_
@@ -130,29 +144,34 @@ public:
         for (const auto& kv : snap)
             emitted[kv.first] = false;
 
-        // Write to a temp file and rename it over the target, so a power cut
-        // mid-write leaves /config.txt intact (previous content) instead of
-        // truncated. remove() is only a fallback in case the filesystem
-        // refuses rename-over-existing.
-        std::string tmp = filename + ".tmp";
-        File wf = LittleFS.open(tmp.c_str(), "w");
-        if (!wf) return;
+        // Build the whole file first: one write with a checked length is the
+        // only way to notice a short write on a full filesystem.
+        std::string payload;
+        payload.reserve(lines.size() * 32 + snap.size() * 32);
+        auto append = [&payload](const std::string& k, const std::string& v) {
+            payload += k;
+            payload += '=';
+            payload += v;
+            payload += '\n';
+        };
 
         for (const auto& line : lines) {
             // Preserve blank lines and comments verbatim.
             if (line.empty() || line[0] == '#') {
-                wf.printf("%s\n", line.c_str());
+                payload += line;
+                payload += '\n';
                 continue;
             }
             auto eq = line.find('=');
             if (eq == std::string::npos) {
-                wf.printf("%s\n", line.c_str());
+                payload += line;
+                payload += '\n';
                 continue;
             }
             std::string key = line.substr(0, eq);
             auto it = snap.find(key);
             if (it != snap.end()) {
-                wf.printf("%s=%s\n", key.c_str(), it->second.c_str());
+                append(key, it->second);
                 emitted[key] = true;
             }
             // Key removed from DataStore — omit the line.
@@ -161,16 +180,28 @@ public:
         // Append any keys that were not present in the original file.
         for (const auto& kv : snap)
             if (!emitted[kv.first])
-                wf.printf("%s=%s\n", kv.first.c_str(), kv.second.c_str());
+                append(kv.first, kv.second);
 
-        wf.close();
+        return write_file_atomic(filename, payload);
+    }
 
-        if (!LittleFS.rename(tmp.c_str(), filename.c_str()))
+    // Replace the whole file (the /edit form) and load it back, all under the
+    // save lock: otherwise a concurrent save_to_file() interleaves into the
+    // same temp file, and either the older snapshot wins the rename or /edit
+    // loads settings the user did not save. False when the file was not
+    // written (the previous one is then kept); `*reloaded` says whether the new
+    // content was parsed and applied.
+    bool replace_config(const std::string& filename, const std::string& text,
+                        bool* reloaded = nullptr)
+    {
+        bool wrote;
         {
-            LittleFS.remove(filename.c_str());
-            if (!LittleFS.rename(tmp.c_str(), filename.c_str()))
-                Serial.println("[DS] config save failed: rename to target lost");
+            std::lock_guard<std::mutex> saveLock(save_mutex_);
+            wrote = write_file_atomic(filename, text);
         }
+        const bool loaded = wrote && load_from_file(filename);
+        if (reloaded) *reloaded = loaded;
+        return wrote;
     }
 
     // Typed overload: delegates to parse_value(). Supported: int, long, float.
@@ -220,8 +251,54 @@ private:
     }
     ~DataStore() = default;
 
+    // Replace the file with `payload` through a temp file, never leaving a
+    // truncated or deleted config behind. Caller holds save_mutex_.
+    bool write_file_atomic(const std::string& filename, const std::string& payload)
+    {
+        if (payload.size() > MAX_CONFIG_BYTES) {
+            logPrintf("CFG", "config not saved: %u bytes over the %u-byte limit",
+                      (unsigned)payload.size(), (unsigned)MAX_CONFIG_BYTES);
+            return false;
+        }
+
+        const std::string tmp = filename + ".tmp";
+        File wf = LittleFS.open(tmp.c_str(), "w");
+        if (!wf) {
+            logPrintf("CFG", "config not saved: cannot open %s for writing", tmp.c_str());
+            return false;
+        }
+        const size_t written = wf.write(reinterpret_cast<const uint8_t*>(payload.data()),
+                                        payload.size());
+        wf.close();
+        if (written != payload.size()) {
+            // A partial file must never be renamed over the real one.
+            LittleFS.remove(tmp.c_str());
+            logPrintf("CFG", "config not saved: %u of %u bytes written, %s kept",
+                      (unsigned)written, (unsigned)payload.size(), filename.c_str());
+            return false;
+        }
+
+        if (LittleFS.rename(tmp.c_str(), filename.c_str()))
+            return true;
+
+        // Rename over an existing file can be refused. Move the current file
+        // aside (never delete it) and put it back if the retry fails too.
+        const std::string bak = filename + ".bak";
+        LittleFS.remove(bak.c_str());
+        const bool moved = LittleFS.rename(filename.c_str(), bak.c_str());
+        if (moved && LittleFS.rename(tmp.c_str(), filename.c_str())) {
+            LittleFS.remove(bak.c_str());
+            return true;
+        }
+        if (moved) LittleFS.rename(bak.c_str(), filename.c_str());
+        LittleFS.remove(tmp.c_str());
+        logPrintf("CFG", "config not saved: rename failed, %s left unchanged",
+                  filename.c_str());
+        return false;
+    }
+
     mutable std::mutex data_mutex_;   // guards `data`
-    std::mutex save_mutex_;           // serializes save_to_file I/O
+    std::mutex save_mutex_;           // serializes config file writes
     std::map<std::string, std::string> data;
 };
 

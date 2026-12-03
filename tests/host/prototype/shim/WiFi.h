@@ -45,6 +45,10 @@ public:
     const char* getHostname() const { return hostname_.c_str(); }
     void setHostname(const char* hostname) { hostname_ = hostname ? hostname : ""; }
 
+    // Device parity: resolve a hostname to an address (used by the logger to
+    // avoid a DNS lookup per log line). Literal addresses resolve without DNS.
+    int hostByName(const char* name, IPAddress& out);
+
     void begin(const char*, const char*) {}
     void reconnect() {}
 

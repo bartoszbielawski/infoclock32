@@ -19,9 +19,10 @@ struct LogEntry {
     String   line;  // "YYYY-MM-DDTHH:MM:SS [TAG] message"
 };
 
-// Read-only access to the in-memory log buffer (oldest entry at front, newest at back).
-// NOT mutex-protected — safe only for single-core or when called from the same task as logPrintf.
-const std::deque<LogEntry> &getLogHistory();
+// Copies the newest maxEntries entries (newest first) while holding the log
+// mutex. Returns how many were copied. This is the only safe way to read the
+// buffer from another task: the shared deque is mutated by every logPrintf().
+size_t copyLogHistory(std::vector<LogEntry>& out, size_t maxEntries);
 
 // Sequence number of the newest entry, or 0 if the buffer is empty. Mutex-protected.
 uint32_t getLogSeq();

@@ -117,6 +117,11 @@ fetch('/api/history').then(r=>r.json()).then(d=>{
 
 void handle_home()
 {
+    // The dashboard shows network identity (SSID, IP, hostname) and live values:
+    // same policy as /api/status, so a device with web_password set is not
+    // readable by every client on the LAN.
+    if (!is_authenticated()) return;
+
     char uptime[32], heap[24], rssiStr[20];
     getStatusFields(uptime, sizeof(uptime), heap, sizeof(heap), rssiStr, sizeof(rssiStr));
 
@@ -247,19 +252,21 @@ static void sendTasksSection()
 
     char buf[128];
     for (int i = 0; i < n; ++i) {
-        const RegisteredTask& t = reg.get(i);
+        char taskName[16];
+        uint32_t totalStack = 0;
+        if (!reg.entryInfo(i, taskName, sizeof(taskName), totalStack)) continue;
         // An exited task's stack is freed: there is no watermark to read.
         uint32_t freeBytes = 0;
         if (!reg.stackFreeBytes(i, freeBytes)) {
             snprintf(buf, sizeof(buf),
-                "<tr><td class='label mono'>%s</td><td>exited</td></tr>\n", t.name);
+                "<tr><td class='label mono'>%s</td><td>exited</td></tr>\n", taskName);
             server.sendContent(buf);
             continue;
         }
         snprintf(buf, sizeof(buf),
             "<tr><td class='label mono'>%s</td>"
             "<td>stack&nbsp;hwm&nbsp;%u&nbsp;/&nbsp;%u&nbsp;B</td></tr>\n",
-            t.name, freeBytes, t.totalStack);
+            taskName, freeBytes, totalStack);
         server.sendContent(buf);
     }
 }
@@ -268,6 +275,10 @@ static void sendTasksSection()
 
 void handle_status()
 {
+    // Device diagnostics (network identity, task list, stack watermarks) are
+    // behind the same auth as /api/status and /api/history.
+    if (!is_authenticated()) return;
+
     char uptime[32], heap[24], rssiStr[20];
     getStatusFields(uptime, sizeof(uptime), heap, sizeof(heap), rssiStr, sizeof(rssiStr));
 
@@ -345,10 +356,18 @@ void handle_log()
     server.sendContent(seqAttr);
     server.sendContent_P(PSTR("'>\n"));
 
-    const auto& history = getLogHistory();
-    for (auto it = history.rbegin(); it != history.rend(); ++it)
+    // Render from a snapshot: other tasks push_back()/pop_front() on the shared
+    // deque while this page streams, which invalidates iterators and frees the
+    // entries an unlocked walk would still point at.
+    std::vector<LogEntry> history;
+    history.reserve(40);
+    copyLogHistory(history, 40);
+    for (const auto& entry : history)
     {
-        const String& line = it->line;
+        // A stalled client can hold each sendContent() for seconds: beat
+        // between rows so the supervisor does not reboot mid-page.
+        task_heartbeat();
+        const String& line = entry.line;
         int tagOpen  = line.indexOf('[');
         int tagClose = line.indexOf(']');
 
@@ -522,6 +541,9 @@ void handle_file_edit()
         if (file) {
             char buf[256];
             while (file.available()) {
+                // A slow client can block each sendContent() for seconds: beat
+                // between chunks so the supervisor does not reboot mid-page.
+                task_heartbeat();
                 int n = file.readBytes(buf, sizeof(buf));
                 // Escape: a "</textarea>" in a value must not break out of
                 // the editor (config values can come from MQTT / messages).
@@ -595,45 +617,32 @@ void handle_file_edit()
             return;
         }
 
-        // Temp file + rename: a short write or power cut can't truncate it.
-        const std::string tmpName = std::string(FILENAME) + ".tmp";
-        File file = LittleFS.open(tmpName.c_str(), "w");
-        if (!file) { server.send(500, "text/plain", "Failed to open file for writing"); return; }
-        const size_t want  = server.arg("content").length();
-        const size_t wrote = file.print(server.arg("content"));
-        file.close();
-        if (wrote != want)
+        // One API, one lock: the whole-file replace goes through DataStore so a
+        // concurrent save (Wi-Fi, actions, MQTT) cannot interleave into the
+        // same temp file, and the reload reports its real result below.
+        const std::string configText = server.arg("content").c_str();
+        bool reloaded = false;
+        if (!DataStore::getInstance().replace_config(FILENAME, configText, &reloaded))
         {
-            LittleFS.remove(tmpName.c_str());
-            logPrintf("WEB", "/edit write incomplete (%u of %u bytes); nothing changed",
-                      (unsigned)wrote, (unsigned)want);
-            server.send(500, "text/plain", "Write failed; config unchanged");
+            logPrintf("WEB", "/edit could not replace the config file; previous config kept");
+            server.send(500, "text/plain", "Save failed; config unchanged");
             return;
         }
-        if (!LittleFS.rename(tmpName.c_str(), FILENAME))
-        {
-            LittleFS.remove(FILENAME);
-            if (!LittleFS.rename(tmpName.c_str(), FILENAME))
-            {
-                logPrintf("WEB", "/edit could not replace the config file");
-                server.send(500, "text/plain", "Save failed");
-                return;
-            }
-        }
-
-        if (DataStore::getInstance().load_from_file(FILENAME))
-            logPrintf("WEB", "config saved and reloaded via /edit");
-        else
-            logPrintf("WEB", "config saved via /edit but reload failed, keeping previous settings");
+        logPrintf("WEB", "config saved via /edit%s", reloaded ? " and reloaded" : " but reload failed");
 
         sendPageHead("Config editor");
         sendPageNav("/edit");
         sendDeprecationBanner();
-        server.sendContent_P(PSTR("<h2>Config editor</h2><div class='card'>"
-                                   "<p style='color:#15803d;font-weight:500'>&#10003; Saved and reloaded.</p>"
-                                   "<div class='actions'>"
-                                   "<a class='btn btn-primary' href='/edit'>&#8592; Back to editor</a>"
-                                   "</div></div>"));
+        if (reloaded)
+            server.sendContent_P(PSTR("<h2>Config editor</h2><div class='card'>"
+                                      "<p style='color:#15803d;font-weight:500'>&#10003; Saved and reloaded.</p>"));
+        else
+            server.sendContent_P(PSTR("<h2>Config editor</h2><div class='card'>"
+                                      "<p style='color:#b45309;font-weight:500'>&#9888; Saved, but the "
+                                      "reload failed &mdash; the device still runs the previous settings.</p>"));
+        server.sendContent_P(PSTR("<div class='actions'>"
+                                  "<a class='btn btn-primary' href='/edit'>&#8592; Back to editor</a>"
+                                  "</div></div>"));
         sendPageFoot();
         return;
     }
@@ -752,7 +761,14 @@ void handle_api_status()
     uint32_t lastFh = rmd.getLastForceHandoverMs();
     uint32_t fhAgeS = lastFh ? (millis() - lastFh) / 1000 : 0;
 
-    char json[768];
+    // The SSID is chosen by whoever runs the access point and the hostname is
+    // editable in config.txt: both can contain a quote or a backslash, which
+    // would break the JSON the Home and Status pages poll every 2 s.
+    const std::string ssidJson   = ha_discovery::json_escape(WiFi.SSID().c_str());
+    const std::string hostJson   = ha_discovery::json_escape(WiFi.getHostname());
+    const std::string holderJson = ha_discovery::json_escape(holderName ? holderName : "");
+
+    char json[1024];
     snprintf(json, sizeof(json),
         "{\"uptime\":\"%s\",\"heap\":\"%s\",\"rssi\":\"%s\","
         "\"ip\":\"%s\",\"hostname\":\"%s\",\"ssid\":\"%s\","
@@ -761,11 +777,11 @@ void handle_api_status()
         "\"drops\":%lu,\"force\":%lu,\"force_age_s\":%lu}}",
         uptime, heap, rssi,
         WiFi.localIP().toString().c_str(),
-        WiFi.getHostname(),
-        WiFi.SSID().c_str(),
+        hostJson.c_str(),
+        ssidJson.c_str(),
         mqttConnected ? "true" : "false",
         ESP.getChipModel(),
-        holderName ? holderName : "",
+        holderJson.c_str(),
         (unsigned)rmd.getQueueDepth(true),
         (unsigned)rmd.getQueueDepth(false),
         (unsigned long)rmd.getDropCount(),

@@ -78,6 +78,17 @@ static void start_led_blink()
     logPrintf("SYS", "LED blink timer could not start");
 }
 
+// Start a task and say so when the heap cannot hold another stack: the feature
+// would otherwise just never run, which looks like a configuration problem.
+static bool start_task(void (*fn)(void*), const char* name, uint32_t stack,
+                       void* arg = nullptr, UBaseType_t prio = 1)
+{
+  if (xTaskCreate(fn, name, stack, arg, prio, nullptr) == pdPASS) return true;
+  logPrintf("SYS", "failed to create %s (%u B stack): out of memory", name,
+            (unsigned)stack);
+  return false;
+}
+
 void setup() {
   Serial.begin(1000000);
 #if ARDUINO_USB_CDC_ON_BOOT
@@ -189,7 +200,7 @@ void setup() {
   config_warnings_log();
 
   // Always-on local display task
-  xTaskCreate(displayClock, "ClockTask", 4096, nullptr, 1, nullptr);
+  start_task(displayClock, "ClockTask", 4096);
 
   // Timed status (ON AIR ...): status_start() creates its task on demand.
 
@@ -202,20 +213,20 @@ void setup() {
   else if (!weather_configured())
     logPrintf("SYS", "WeatherTask not started: set weather_<id>_lat/lon (Open-Meteo) or weather_<id>_city_id + weather_api_key (OpenWeatherMap), then reboot");
   else
-    xTaskCreate(open_weather_map_task, "WeatherTask", 7168, nullptr, 1, nullptr);
+    start_task(open_weather_map_task, "WeatherTask", 7168);
 
   if (dataStore.get_value<int>("enable_lhc", 1))
-    xTaskCreate(lhc_status_task, "LHCStatusTask", 8192, nullptr, 1, nullptr);
+    start_task(lhc_status_task, "LHCStatusTask", 8192);
   else
     logPrintf("SYS", "LHCStatusTask disabled (enable_lhc=0)");
 
   if (dataStore.get_value<int>("enable_mqtt", 1))
-    xTaskCreate(mqtt_task, "MQTTTask", 6144, nullptr, 1, nullptr);
+    start_task(mqtt_task, "MQTTTask", 6144);
   else
     logPrintf("SYS", "MQTTTask disabled (enable_mqtt=0)");
 
   // HTTP server task
-  xTaskCreate(web_server_task, "WebServerTask", 10240, nullptr, 1, nullptr);
+  start_task(web_server_task, "WebServerTask", 10240);
 
   // Sensor/message/night mode tasks
   // I2C pin defaults from pins.hpp; override via config keys i2c_sda/i2c_scl.
@@ -234,18 +245,18 @@ void setup() {
     for (Sensor* s : *sensors) delete s;
     delete sensors;
   }
-  xTaskCreate(custom_message_task, "CustomMessageTask", 4096, nullptr, 1, nullptr);
+  start_task(custom_message_task, "CustomMessageTask", 4096);
   night_mode_start();   // ticked by the housekeeping task
 
 
   if (!dataStore.get_value("ota_password", "").empty())
-    xTaskCreate(ota_task, "OTATask", 4096, nullptr, 2, nullptr);
+    start_task(ota_task, "OTATask", 4096, nullptr, 2);
   else
     logPrintf("SYS", "OTATask disabled (ota_password not set)");
 
   // Optional restaurant menu task
   if (dataStore.get_value<int>("enable_resto", 1))
-    xTaskCreate(resto_menu_task, "RestoMenuTask", 7168, nullptr, 1, nullptr);
+    start_task(resto_menu_task, "RestoMenuTask", 7168);
   else
     logPrintf("SYS", "RestoMenuTask disabled (enable_resto=0)");
 
@@ -255,7 +266,7 @@ void setup() {
     float sunLat = dataStore.get_value<float>("sun_lat", NAN);
     float sunLon = dataStore.get_value<float>("sun_lon", NAN);
     if (isfinite(sunLat) && isfinite(sunLon))
-      xTaskCreate(sun_times_task, "SunTimesTask", 4096, nullptr, 1, nullptr);
+      start_task(sun_times_task, "SunTimesTask", 4096);
     else
       logPrintf("SYS", "SunTimesTask not started (sun_lat/sun_lon not set)");
   }
@@ -264,7 +275,7 @@ void setup() {
 
   // Game of Life idle animation bursts (off by default — enable explicitly)
   if (dataStore.get_value<int>("enable_life", 0))
-    xTaskCreate(game_of_life_task, "LifeTask", 4096, nullptr, 1, nullptr);
+    start_task(game_of_life_task, "LifeTask", 4096);
   else
     logPrintf("SYS", "LifeTask disabled (enable_life=0)");
 

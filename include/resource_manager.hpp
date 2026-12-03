@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include <logger.hpp>
+#include <task_registry.hpp>
 
 template<class R> class ResourceManager;
 
@@ -297,7 +298,27 @@ public:
     // force-handover timer tracks real progress. Long scrolls and Life
     // bursts call this every frame; without it a legitimate hold longer
     // than kForceHandoverMs would get its display stolen mid-frame.
-    void renewHold() { last_progress_ms_ = (uint32_t)millis(); }
+    //
+    // Only the granted task counts: after a forced handover the previous holder
+    // may still be inside its draw loop, and letting it stamp progress would
+    // keep the new holder's handover timer fresh forever.
+    void renewHold()
+    {
+        if (xTaskGetCurrentTaskHandle() != current_task.load()) return;
+        last_progress_ms_ = (uint32_t)millis();
+        // Everyone queued behind a live hold is blocked, not hung: keep their
+        // watchdog windows open. A holder that stops renewing stops this too,
+        // so a wedged holder cannot hide a wedged waiter.
+        extendWaiterGrace(kWaiterGraceMs);
+    }
+
+    // True when the caller is the task the display was granted to. Long holds
+    // check this so a preempted task stops drawing into the shared frame
+    // buffer (the new holder owns it from the handover on).
+    bool holdsDisplay() const
+    {
+        return xTaskGetCurrentTaskHandle() == current_task.load();
+    }
 
     void release_access()
     {
@@ -313,6 +334,11 @@ public:
     R& getResourceRef() { return *resource; }
 
     uint32_t getDropCount() const { return drop_count_.load(); }
+
+    // How much grace one renewHold() hands to the tasks blocked behind the
+    // display. Comfortably longer than the gap between two frames, so a live
+    // hold never lets a waiter look stale.
+    static constexpr uint32_t kWaiterGraceMs = 60000;
 
     // ── diagnostics (safe to call from any task) ────────────────────────────
     // Name of the task currently holding the display, or nullptr when idle.
@@ -387,6 +413,19 @@ private:
             logPrintf("RES", "%s: %s (+%lu similar suppressed)", who, what, (unsigned long)n);
         else
             logPrintf("RES", "%s: %s", who, what);
+    }
+
+    // Grace for the tasks the current hold is blocking: the holder, plus every
+    // request waiting for or granted the display. Tasks busy with their own
+    // work keep their normal watchdog window, so a wedged MQTT or web task is
+    // still caught while a long status is showing.
+    void extendWaiterGrace(uint32_t ms)
+    {
+        taskENTER_CRITICAL(&pend_mux_);
+        for (auto& p : pending_)
+            if (p.task && (p.state == PendState::WAITING || p.state == PendState::GRANTED))
+                TaskRegistry::getInstance().extendForHandle(p.task, ms);
+        taskEXIT_CRITICAL(&pend_mux_);
     }
 
     PendingRequest* findByTaskLocked(TaskHandle_t task)
@@ -514,9 +553,11 @@ public:
 
     // Call once per frame. Renews the progress timer and reports whether the
     // hold may continue; false means a priority request is waiting and the
-    // minimum slice is spent — stop drawing and release.
+    // minimum slice is spent — or that the display was taken away by a forced
+    // handover, in which case drawing must stop at once.
     bool keepGoing()
     {
+        if (!rmd_.holdsDisplay()) return false;
         rmd_.renewHold();
         return !(rmd_.urgentRequested() ||
                  (rmd_.yieldRequested() && elapsed() > min_hold_ms_));

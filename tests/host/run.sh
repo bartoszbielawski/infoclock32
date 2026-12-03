@@ -22,6 +22,8 @@ c++ $CXXFLAGS config_utils_check.cpp    -o config_utils_check
 c++ $CXXFLAGS security_utils_check.cpp -o security_utils_check
 c++ $CXXFLAGS html_utils_check.cpp      -o html_utils_check
 c++ $CXXFLAGS config_parse_check.cpp    -o config_parse_check
+c++ $CXXFLAGS parse_utils_check.cpp     -o parse_utils_check
+c++ $CXXFLAGS resto_ids_check.cpp       -o resto_ids_check
 c++ $CXXFLAGS message_utils_check.cpp   -o message_utils_check
 c++ $CXXFLAGS ca_bundle_check.cpp      -o ca_bundle_check
 c++ $CXXFLAGS ota_image_check.cpp      -o ota_image_check
@@ -79,6 +81,8 @@ echo "config secrets guard passed"
 ./security_utils_check
 ./html_utils_check
 ./config_parse_check
+./parse_utils_check
+./resto_ids_check
 ./message_utils_check
 ./ca_bundle_check
 ./ota_image_check

@@ -19,7 +19,10 @@ inline uint32_t scroll_duration_ms(size_t chars, int speed, int displayWidthPx =
     const long canvas = (long)chars * kScrollFontWidthPx;
     if (canvas <= displayWidthPx)
         return (uint32_t)(100L * speed);
-    const long last   = canvas - displayWidthPx + steps;
+    // Mirrors scrollCanvas(): the last frame is the one whose window still ends
+    // inside the canvas, i.e. canvas - displayWidth (no extra step, which would
+    // read past the canvas buffer).
+    const long last   = canvas - displayWidthPx;
     const long frames = last / steps + 1;
     return (uint32_t)((10L + 50L + 50L + frames) * speed);
 }

@@ -20,6 +20,7 @@
 #include <logger.hpp>
 #include <data_store.hpp>
 #include <config_utils.hpp>
+#include <task_registry.hpp>
 
 // Mozilla root CAs (certs/x509_crt_bundle.bin, embedded via
 // board_build.embed_files). Used when the config key tls_verify=1.
@@ -34,7 +35,7 @@ namespace HttpUtils {
 // in one go; weather, LHC, menu and push fetches starting together ran the
 // heap down to a few KB and failed with "SSL - Memory allocation failed".
 // Requests take seconds, so a waiting task just starts a little later.
-static constexpr TickType_t kRequestWaitTicks = 45000 / portTICK_PERIOD_MS;
+static constexpr TickType_t kRequestWaitTicks = kRequestWaitMs / portTICK_PERIOD_MS;
 
 static SemaphoreHandle_t requestMutex()
 {
@@ -57,7 +58,8 @@ struct RequestLock {
 // "IncompleteInput" in the parser) and records the heap low point while reading.
 class BodyStream : public Stream {
 public:
-    BodyStream(WiFiClient &c, uint32_t timeoutMs) : c_(c), timeoutMs_(timeoutMs) {}
+    BodyStream(WiFiClient &c, uint32_t idleMs, uint32_t budgetMs, size_t maxBytes)
+        : c_(c), idleMs_(idleMs), budgetMs_(budgetMs), maxBytes_(maxBytes), startMs_(millis()) {}
     int available() override { return (int)(len_ - pos_) + max(0, c_.available()); }
     int read() override { return fill() ? (++count, buf_[pos_++]) : -1; }
     int peek() override { return fill() ? buf_[pos_] : -1; }
@@ -77,6 +79,8 @@ public:
     size_t count = 0;
     uint32_t minFree = UINT32_MAX;     // lowest free heap seen while reading
     uint32_t minLargest = UINT32_MAX;  // smallest "largest block" seen
+    // Why the read stopped early: idle pause, wall-clock budget, or size cap.
+    const char* stopReason = "";
 
 private:
     // Make sure the buffer holds at least one byte; false on timeout / close.
@@ -86,12 +90,16 @@ private:
         for (;;) {
             const int avail = c_.available();
             if (avail > 0) {
+                if (count >= maxBytes_) { stopReason = "size cap"; return false; }
                 const int r = c_.read(buf_, min((size_t)avail, sizeof(buf_)));
                 if (r > 0) { pos_ = 0; len_ = (size_t)r; sample(); return true; }
             } else if (!c_.connected()) {
                 return false;
             }
-            if (millis() - start >= timeoutMs_) return false;
+            if (millis() - start >= idleMs_) { stopReason = "idle timeout"; return false; }
+            // A server that trickles bytes would restart the idle timer forever
+            // and hold the shared request line: bound the whole body as well.
+            if (millis() - startMs_ >= budgetMs_) { stopReason = "time budget"; return false; }
             vTaskDelay(1);   // yield: let the idle task (and its watchdog) run
         }
     }
@@ -102,7 +110,10 @@ private:
         if (l < minLargest) minLargest = l;
     }
     WiFiClient &c_;
-    const uint32_t timeoutMs_;
+    const uint32_t idleMs_;
+    const uint32_t budgetMs_;
+    const size_t maxBytes_;
+    const uint32_t startMs_;
     uint8_t buf_[256];
     size_t pos_ = 0, len_ = 0;
 };
@@ -128,6 +139,11 @@ static int doGet(const String &url, bool insecure,
         return -1;
     }
 
+    // The shared line and the transfer below are a planned wait, not a hang:
+    // announce it so the task watchdog does not classify this task as stuck.
+    // Callers need no longer size their own grace for one request.
+    task_heartbeat_grace(kRequestWorstCaseMs);
+
     HTTPClient http;
     WiFiClient plainClient;
 #ifdef HAS_WIFI_CLIENT_SECURE
@@ -137,20 +153,23 @@ static int doGet(const String &url, bool insecure,
 
     if (url.startsWith("https")) {
 #ifdef HAS_WIFI_CLIENT_SECURE
-        // tls_verify=1 checks the server certificate against the embedded
-        // root CAs; otherwise the caller's `insecure` flag decides (the
-        // historical default skips verification).
-        bool verify = DataStore::getInstance().get_value<int>("tls_verify", 0) == 1;
+        // Certificates are checked unless the config says otherwise:
+        // tls_verify=0 is an explicit opt-out (logged at boot by
+        // securityWarnings()), and a caller that passes insecure=false always
+        // gets verification. The API keys travel in the URL and the headers,
+        // so an unverified TLS session is readable by anyone on the path.
+        bool verify = !insecure || DataStore::getInstance().get_value<int>("tls_verify", 1) == 1;
 #ifdef HAS_CA_BUNDLE
         if (verify)
             secureClient.setCACertBundle(ca_bundle_start);
         else
-#else
-        (void)verify;
-#endif
-        if (insecure)
             secureClient.setInsecure();
-        secureClient.setHandshakeTimeout(15);   // seconds; the default is 120
+#else
+        if (verify)
+            logPrintf("HTTP", "tls_verify needs the embedded CA bundle; this build has none - TLS left unverified");
+        secureClient.setInsecure();
+#endif
+        secureClient.setHandshakeTimeout(kHandshakeMs / 1000);
         ok = http.begin(secureClient, url);
 #else
         logPrintf("HTTP", "HTTPS not supported on this build (no WiFiClientSecure)");
@@ -165,8 +184,11 @@ static int doGet(const String &url, bool insecure,
         return -1;
     }
 
-    http.setConnectTimeout(8000);
-    http.setTimeout(10000);
+    http.setConnectTimeout(kConnectMs);
+    http.setTimeout(kBodyIdleMs);
+    // The APIs move endpoints (http -> https, host changes); without this the
+    // 3xx is treated as a failure and the widget silently goes dark.
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
 
     for (const auto &h : headers)
         http.addHeader(h.first, h.second);
@@ -184,8 +206,14 @@ static int doGet(const String &url, bool insecure,
         // reach the client's Stream timeout (it stays at the 1 s default on
         // WiFiClientSecure), and a parser reading a 20 KB body gave up at
         // the first 1 s pause in the transfer ("IncompleteInput").
-        BodyStream counted(http.getStream(), 10000);
+        BodyStream counted(http.getStream(), kBodyIdleMs, kBodyBudgetMs, kMaxBodyBytes);
         (*onBody)(counted);
+        if (counted.stopReason[0]) {
+            logPrintf("HTTP", "GET %s: body stopped at %u bytes (%s; caps: %u B, idle %lu ms, budget %lu ms)",
+                      redactUrl(url.c_str()).c_str(), (unsigned)counted.count,
+                      counted.stopReason, (unsigned)kMaxBodyBytes,
+                      (unsigned long)kBodyIdleMs, (unsigned long)kBodyBudgetMs);
+        }
         if (expected > 0 && counted.count < (size_t)expected) {
             char why[96] = "";
 #ifdef HAS_WIFI_CLIENT_SECURE
@@ -207,6 +235,16 @@ static int doGet(const String &url, bool insecure,
                   (unsigned long)(millis() - t0), (unsigned)heapBefore, (unsigned)heapHeaders,
                   (unsigned)counted.minFree, (unsigned)counted.minLargest);
     } else if (httpCode > 0) {
+        // Refuse an oversized body before it is allocated: getString() would
+        // take Content-Length bytes of heap in one block.
+        const int declared = http.getSize();
+        if (httpCode == 200 && declared > 0 && (size_t)declared > kMaxBodyBytes) {
+            logPrintf("HTTP", "GET %s -> %d: %d-byte body over the %u B cap, not read",
+                      redactUrl(url.c_str()).c_str(), httpCode, declared,
+                      (unsigned)kMaxBodyBytes);
+            http.end();
+            return -2;
+        }
         String body = http.getString();
         if (httpCode == 200 && body.length() == 0 && http.getSize() > 0) {
             logPrintf("HTTP", "GET %s -> 200 but the %d-byte body did not fit in memory",

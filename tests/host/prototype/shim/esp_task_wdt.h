@@ -4,5 +4,9 @@
 // device where it feeds the TWDT.
 #include <stdint.h>
 
-inline int esp_task_wdt_add(void*) { return 0; }
-inline int esp_task_wdt_reset() { return 0; }
+// Device parity for the error type of the esp_task_wdt_* calls (esp_err.h).
+typedef int esp_err_t;
+#define ESP_OK 0
+
+inline esp_err_t esp_task_wdt_add(void*) { return ESP_OK; }
+inline esp_err_t esp_task_wdt_reset() { return ESP_OK; }

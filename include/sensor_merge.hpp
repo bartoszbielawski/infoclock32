@@ -133,6 +133,19 @@ struct SensorOffsets
     float temp = 0.0f, humidity = 0.0f, pressure = 0.0f, co2 = 0.0f;
 };
 
+// Plausible range for a calibration offset. A typo (or a value meant for
+// another key) is clamped instead of shifting a reading far out of range — each
+// offset also ends up in a float -> int conversion on the way to the display.
+inline SensorOffsets clampOffsets(SensorOffsets o)
+{
+    auto clamp = [](float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); };
+    o.temp     = clamp(o.temp,     -20.0f,    20.0f);   // degC
+    o.humidity = clamp(o.humidity, -20.0f,    20.0f);   // %RH
+    o.pressure = clamp(o.pressure, -50.0f,    50.0f);   // hPa
+    o.co2      = clamp(o.co2,      -1000.0f, 1000.0f);  // ppm
+    return o;
+}
+
 inline unsigned measurementBit(Measurement m) { return 1u << (unsigned)m; }
 
 // Consolidated latest values + provenance for the whole round. The task feeds

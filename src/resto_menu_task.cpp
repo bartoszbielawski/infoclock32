@@ -29,17 +29,11 @@
 #include <vector>
 #include <set>
 #include <menu_filter.hpp>
+#include <resto_ids.hpp>
 
 // ── constants ────────────────────────────────────────────────────────────────
 
 static const char TAG[] = "RST";
-
-static const struct { int code; const char* id; } kRestaurants[] = {
-    {1, "13-restaurant-r1"},
-    {2, "21-restaurant-r2"},
-    {3, "33-restaurant-r3"},
-};
-static constexpr size_t kNumRestaurants = sizeof(kRestaurants) / sizeof(kRestaurants[0]);
 
 static const int kDefaultStartHour  = 9;
 static const int kDefaultEndHour    = 14;
@@ -55,30 +49,10 @@ static const int kMaxScrollMs     = 100;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-static const char* codeToId(int code) {
-    for (size_t i = 0; i < kNumRestaurants; ++i)
-        if (kRestaurants[i].code == code) return kRestaurants[i].id;
-    return kRestaurants[0].id;
-}
-
 // Strip everything from the first newline onward (garnish/side-dish annotations).
 static std::string stripSuffix(const std::string& s) {
     auto pos = s.find('\n');
     return pos != std::string::npos ? s.substr(0, pos) : s;
-}
-
-// Parse a comma-separated string of integers.
-static std::vector<int> parseIntList(const std::string& s) {
-    std::vector<int> result;
-    size_t start = 0;
-    while (start < s.size()) {
-        size_t end = s.find(',', start);
-        if (end == std::string::npos) end = s.size();
-        int v = atoi(s.substr(start, end - start).c_str());
-        if (v > 0) result.push_back(v);
-        start = end + 1;
-    }
-    return result;
 }
 
 // Build YYYY-MM-DD string from a time_t.
@@ -115,7 +89,13 @@ struct RestaurantMenu
 static RestaurantMenu fetchMenu(int restaurantCode, const std::string& dateStr,
                                 const std::string& lang, bool& answered) {
     answered = false;
-    const char* restaurantId = codeToId(restaurantCode);
+    const char* restaurantId = restoIdFor(restaurantCode);
+    if (!restaurantId) {
+        // restoParseIds() filters these out; reachable if the config changes
+        // between the parse and this call.
+        logPrintf(TAG, "restaurant %d does not exist in the API, skipped", restaurantCode);
+        return RestaurantMenu{};
+    }
     // API path language: "en" or "fr" (no Polish menu available).
     const char* apiLang = (lang == "fr") ? "fr" : "en";
     char url[128];
@@ -217,8 +197,9 @@ void resto_menu_task(void* pvParameters) {
         if (startHour < 0 || startHour > 23) startHour = kDefaultStartHour;
         if (endHour   < 0 || endHour   > 23) endHour   = kDefaultEndHour;
 
-        std::vector<int> codes = parseIntList(
-            ds.get_value("resto_restaurants", "3"));
+        // Known restaurants only, deduplicated and capped: every entry is one
+        // TLS session on the shared HTTP line (see resto_ids.hpp).
+        std::vector<int> codes = restoParseIds(ds.get_value("resto_restaurants", "3"));
         if (codes.empty()) codes.push_back(3);
 
         if (WiFi.status() != WL_CONNECTED) {
@@ -262,10 +243,11 @@ void resto_menu_task(void* pvParameters) {
             lastFetch   = time(nullptr);
             cachedMenus.clear();
             std::string lang = ds.get_value("language", "en");
-            // each fetch can take up to ~15 s (HTTP timeout + TLS handshake)
-            task_heartbeat_grace((codes.size() + 1) * 15000);
             bool anyAnswered = false;
             for (int code : codes) {
+                // One request at a time announced by HttpUtils itself; beat
+                // between menus so a long list cannot look like a hang.
+                task_heartbeat();
                 bool answered = false;
                 RestaurantMenu menu = fetchMenu(code, fetchDate, lang, answered);
                 anyAnswered |= answered;
