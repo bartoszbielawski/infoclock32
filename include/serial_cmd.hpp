@@ -11,6 +11,29 @@ struct SerialCommand {
     std::string value;
 };
 
+// Work allowed in one housekeeping tick (src/serial_console_task.cpp polls the
+// console every ~20 ms). Both limits matter: consuming bytes bounds the time
+// spent in the tick, and executing at most a couple of lines bounds the flash
+// writes, because every `set` line rewrites /config.txt. Without a cap a
+// continuous stream keeps the loop inside one iteration, the heartbeat never
+// comes, and the task watchdog reboots the device.
+class SerialPollBudget
+{
+public:
+    static constexpr int kMaxBytes = 256;
+    static constexpr int kMaxLines = 2;
+
+    void tookByte() { ++bytes_; }
+    void tookLine() { ++lines_; }
+    bool exhausted() const { return bytes_ >= kMaxBytes || lines_ >= kMaxLines; }
+    int bytes() const { return bytes_; }
+    int lines() const { return lines_; }
+
+private:
+    int bytes_ = 0;
+    int lines_ = 0;
+};
+
 // Accumulates console characters into lines. A line longer than `maxLen` is
 // dropped whole (reported as overflow) instead of being cut and executed:
 // a truncated "set key=value" would otherwise save a cut-off value.

@@ -52,6 +52,33 @@ int main()
         CHECK(feedAll("\n") == SerialLineBuffer::Result::Line && out.empty(), "empty line");
     }
 
+    // Per-tick budget: the console must never monopolise the housekeeping
+    // iteration (each `set` line rewrites /config.txt, so an endless stream
+    // would starve the heartbeat and the watchdog would reboot the device).
+    {
+        SerialPollBudget fresh;
+        CHECK(!fresh.exhausted(), "a fresh budget allows work");
+
+        SerialPollBudget bytes;
+        for (int i = 0; i < SerialPollBudget::kMaxBytes - 1; i++) bytes.tookByte();
+        CHECK(!bytes.exhausted(), "one byte below the byte cap still runs");
+        bytes.tookByte();
+        CHECK(bytes.exhausted(), "byte cap ends the tick");
+        CHECK(bytes.bytes() == SerialPollBudget::kMaxBytes, "byte count kept");
+
+        SerialPollBudget lines;
+        for (int i = 0; i < SerialPollBudget::kMaxLines; i++) lines.tookLine();
+        CHECK(lines.exhausted(), "line cap ends the tick even with bytes left");
+        CHECK(!lines.exhausted() == false && lines.lines() == SerialPollBudget::kMaxLines,
+              "line count kept");
+
+        // A stream of `set` lines is the case that used to reboot the clock.
+        SerialPollBudget streamed;
+        int executed = 0;
+        while (!streamed.exhausted() && executed < 1000) { streamed.tookByte(); streamed.tookLine(); executed++; }
+        CHECK(executed == SerialPollBudget::kMaxLines, "a set-line flood runs %d lines, not more", executed);
+    }
+
     if (failures) { printf("%d serial cmd check(s) FAILED\n", failures); return 1; }
     printf("all serial cmd checks passed\n");
     return 0;

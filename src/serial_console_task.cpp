@@ -90,15 +90,23 @@ static void handle_command(const SerialCommand& c)
 }
 
 // Called every ~20 ms by the housekeeping task: handles whatever arrived.
+// Bounded per tick: a continuous stream (a stuck terminal script, a repeated
+// `set a=b`) would otherwise keep this loop inside one housekeeping iteration,
+// and each `set` line rewrites /config.txt — the heartbeat would never come and
+// the task watchdog would reboot the device every 90 s. Whatever does not fit in
+// this tick is read on the next one.
 void serial_console_poll()
 {
     static SerialLineBuffer buffer(256);
     static std::string line;
-    while (Serial.available() > 0)
+    SerialPollBudget budget;
+    while (!budget.exhausted() && Serial.available() > 0)
     {
+        budget.tookByte();
         switch (buffer.feed((char)Serial.read(), line))
         {
         case SerialLineBuffer::Result::Line:
+            budget.tookLine();
             handle_command(parseSerialCommand(line));
             break;
         case SerialLineBuffer::Result::Overflow:

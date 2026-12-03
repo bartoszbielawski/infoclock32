@@ -88,7 +88,12 @@ config to flash per `set` line, so a continuous stream kept it inside one tick:
 no heartbeat, watchdog warn at 90 s, reboot — repeatable, and the culprit was
 even stored in RTC memory.
 
-The poll is now bounded per tick; remaining bytes wait for the next one.
+The poll is now bounded per tick by `SerialPollBudget` (serial_cmd.hpp): at most
+256 bytes consumed and at most 2 lines executed, so however much arrives, the
+tick returns and the flash writes per tick are capped. Remaining bytes are read
+on the next tick. Host-checked in `tests/host/serial_cmd_check.cpp` — note that
+`serial_console_task.cpp` is not part of the prototype build, which is why this
+finding survived the first round of fixes.
 
 ## 2. Silent data loss
 
