@@ -401,6 +401,12 @@ void hardware_init()
     bool connected = false;
     wifi_events_start();
     WiFi.mode(WIFI_STA);
+    // Mains-powered: modem sleep only adds latency and packet loss, which
+    // stalled web updates (issue #4). Set before the first connect, not after
+    // it: the core keeps the setting and re-applies it whenever the station
+    // starts, so it also covers a link that only comes up later (router still
+    // booting after a power cut, fallback AP, setup portal).
+    WiFi.setSleep(false);
     apply_tx_power();
     prefer_strongest_ap();
 
@@ -468,8 +474,6 @@ void hardware_init()
     {
         s_ap_mode = false;
         s_unprovisioned = false;
-        // mains-powered: modem sleep only adds latency and packet loss
-        WiFi.setSleep(false);
         logPrintf("WIFI", "connected, IP=%s",
                   WiFi.localIP().toString().c_str());
         start_mdns();
